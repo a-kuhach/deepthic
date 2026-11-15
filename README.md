@@ -4,17 +4,17 @@
 
 A Windows bridge that drives a Chrome tab on the DeepSeek Web chat and uses it as a remote LLM agent for your project.
 
-The active transport is CDP (Chrome DevTools Protocol) over WebSocket + HTTP against headless Chrome with a persistent profile. The legacy WinAPI path (SendInput, pixel markers, calibration, CF_HDROP clipboard) remains in the codebase but is marked `@Deprecated` and is not used when `cdp.enabled=true`, which is the default since v0.3.0.
+The active transport is CDP (Chrome DevTools Protocol) over WebSocket + HTTP against a framework-launched Chrome window with a persistent profile. The legacy WinAPI path (SendInput, pixel markers, calibration, CF_HDROP clipboard) remains in the codebase but is marked `@Deprecated` and is not used when `cdp.enabled=true`, which is the default since v0.3.0.
 
 No Selenium, no Playwright, no browser extensions, no official DeepSeek API, and no JavaScript injection: only the in-house CDP client built on `java.net.http`.
 
 ## What it does
 
-- Launches (or reuses) headless Chrome on https://chat.deepseek.com/ with the persistent profile `agent/cache/cdp-profile`.
+- Launches (or reuses) a dedicated Chrome window on https://chat.deepseek.com/ with the persistent profile `agent/cache/cdp-profile`.
 - Sends a prompt into the DeepSeek chat input via `Runtime.evaluate` + `execCommand('insertText')` + synthetic Enter.
 - Attaches files via `DOM.setFileInputFiles` (with `Page.fileChooserOpened` as fallback).
 - Reads the agent response through `innerText` from the assistant message node.
-- Either executes the response as a PowerShell script or shows it in the chat window as a user message (if the agent chose the `USER_CHAT:` format).
+- Executes the response as a PowerShell script and renders every `USER_MSG:` marker line as a chat message (see "Agent protocol" below).
 - Feeds stdout/stderr/exit code back to the agent as the next prompt.
 - Repeats until the agent emits `AGENT_DONE` / `AGENT_STOP` or the user presses Stop / `Shift+F12`.
 
@@ -41,7 +41,7 @@ preserved in the profile, so restart is quick).
 - Maven 3.8 or newer (`mvn` in PATH) for the initial build.
 - Google Chrome installed. The framework launches its own Chrome instance with `--remote-debugging-port=9222` and its own `--user-data-dir`; your default Chrome profile is not touched. The framework window is **visible** - see "Chrome window lifecycle" below. Closing it while the pipeline runs aborts the current turn; STOP preserves it (Reconnect or Session Migration will explicitly restart it).
 - Internet connection to reach https://chat.deepseek.com/.
-- A DeepSeek account, logged in once into the persistent profile `agent/cache/cdp-profile`. If the login session drops, the framework temporarily relaunches Chrome in headful mode so you can sign in, then returns to headless.
+- A DeepSeek account, logged in once into the persistent profile `agent/cache/cdp-profile`. If the login session drops, the framework relaunches the visible Chrome window so you can sign in; the pipeline continues in the same window once the session becomes active.
 
 ## Install
 
@@ -55,7 +55,7 @@ preserved in the profile, so restart is quick).
         agent\run.bat
 
    On the first run the script compiles the framework with Maven and starts the GUI. Subsequent runs reuse the compiled jar and start immediately.
-4. On the very first CDP run the framework launches headless Chrome with the persistent profile `agent/cache/cdp-profile` and navigates to DeepSeek. If the session is not logged in yet, the framework relaunches Chrome in headful mode for the login; when the session becomes active it stops headful Chrome and returns to headless.
+4. On the very first CDP run the framework launches a dedicated Chrome window (headful by default, visible) with the persistent profile `agent/cache/cdp-profile` and navigates to DeepSeek. If the session is not logged in yet, the same visible window is used for the login; once the session becomes active the pipeline continues in the same window. `--headless=new` is only used by the automated test suite (`-Dheadless=true`).
 5. Click Start in the GUI and enter a task.
 
 ## Configuration
@@ -80,16 +80,25 @@ The framework controls Chrome exclusively through the Chrome DevTools Protocol:
 
 The WinAPI path (SendInput, pixel markers, calibration, clipboard-based attach) is marked `@Deprecated` and is inactive when `cdp.enabled=true`. It is retained in the codebase as a legacy fallback.
 
+
 ## Agent protocol
 
-The agent replies in one of two formats only:
 
-- `USER_CHAT: <text>` - a message for the user. The framework shows it in the chat and waits for the next user input.
-- One fenced PowerShell code block - executed as `script.ps1` from the project root.
 
-Inside the script output the agent can emit the markers `USER_MSG`, `AGENT_PAUSE`, `AGENT_STOP`, `AGENT_DONE`, `AGENT_SESSION_MIGRATE_START`, `AGENT_SESSION_MIGRATE_CONFIRM`.
+The agent replies in exactly one format — a single fenced PowerShell code block executed as `script.ps1` from the project root. All user-facing text is delivered via a `Write-Output "USER_MSG: <text>"` marker line inside the block (single line, no embedded newlines).
 
-In CDP mode the assistant response is read directly from the DOM (`innerText` of the assistant message node), not from the system clipboard. The user-visible format (`USER_CHAT:`) is unchanged.
+
+
+Inside the script output the agent can emit the markers `USER_MSG` (user-facing text), `AGENT_PAUSE` (blocking question, always paired with a preceding `USER_MSG`), `AGENT_STOP`, `AGENT_DONE`, `AGENT_SESSION_MIGRATE_START`, `AGENT_SESSION_MIGRATE_CONFIRM`.
+
+
+
+**Legacy `USER_CHAT: <text>` responses are forbidden.** The parser rejects any bare-text response outside a fenced block and triggers a regenerate loop. The syntax survives only for backward compatibility with pre-0.2.19 agents; new agents must not emit it.
+
+
+
+In CDP mode the assistant response is read directly from the DOM (`innerText` of the assistant message node), not from the system clipboard. `USER_MSG:` lines are rendered by the framework as chat messages; diagnostic `Write-Output` lines (without the marker prefix) go to the PS Console only.
+
 
 ## Attach Files
 
