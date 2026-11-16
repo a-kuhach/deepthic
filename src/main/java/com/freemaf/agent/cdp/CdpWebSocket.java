@@ -115,7 +115,8 @@ public final class CdpWebSocket {
     public CompletableFuture<JsonNode> send(String method, Map<String, Object> params) {
         long id = nextId.getAndIncrement();
         CompletableFuture<JsonNode> future = new CompletableFuture<>();
-        pending.put(id, future);
+        pending.put(id, future);
+        future.whenComplete((v, t) -> pending.remove(id));  // AUD-03: cleanup on any completion path
         if (ws != null) {
             try {
                 ObjectNode req = mapper.createObjectNode();
@@ -167,6 +168,10 @@ public final class CdpWebSocket {
         }
     }
 
+    int pendingCount() {
+        return pending.size();
+    }
+
     public void close() {
         if (closed) return;
         closed = true;

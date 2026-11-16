@@ -82,4 +82,28 @@ class CdpWebSocketTest {
         ws.close();
         ws.close();
     }
+
+    @Test
+    void sendTimesOutWhenNoResponseArrives() {
+        CdpWebSocket ws = new CdpWebSocket(null, 50L);
+        CompletableFuture<JsonNode> fut = ws.send("Test.noResponse", null);
+        ExecutionException ex = assertThrows(ExecutionException.class,
+                () -> fut.get(2000, TimeUnit.MILLISECONDS));
+        assertTrue(ex.getCause() instanceof TimeoutException,
+                "expected TimeoutException cause, got: " + ex.getCause());
+        ws.close();
+    }
+
+    @Test
+    void pendingMapClearedAfterTimeout() throws Exception {
+        CdpWebSocket ws = new CdpWebSocket(null, 200L);
+        CompletableFuture<JsonNode> fut = ws.send("Test.timeout", null);
+        assertEquals(1, ws.pendingCount(),
+                "pending map should contain an entry immediately after send()");
+        assertThrows(ExecutionException.class,
+                () -> fut.get(2000, TimeUnit.MILLISECONDS));
+        assertEquals(0, ws.pendingCount(),
+                "pending map must be cleared after timeout (AUD-03)");
+        ws.close();
+    }
 }
