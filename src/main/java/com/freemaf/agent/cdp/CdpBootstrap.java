@@ -26,7 +26,7 @@ public final class CdpBootstrap {
     private static final long PORT_WAIT_MS  = 30_000L;
     private static final long LOGIN_WAIT_MS = 2L * 60L * 1000L;
     private static final long INPUT_WAIT_MS = 10_000L;
-    private static final String DEEPSEEK_HOST = "deepseek.com";
+    private static final String QWEN_HOST = "qwen.ai";
     private static final String LOCK_FILE = "agent/cache/cdp.lock";
 
     private final Config config;
@@ -128,7 +128,7 @@ public final class CdpBootstrap {
         this.allowReuseSession = allowReuse;
         if (chromeProcess != null && chromeProcess.isAlive()) return;
         if (lock == null) acquireLock();
-        if (ensureLogin) emitStatus("Проверка сессии DeepSeek...");
+        if (ensureLogin) emitStatus("Проверка сессии Qwen...");
         try { doStart(headless, ensureLogin, allowReuse); }
         catch (IOException ex) { releaseLock(); throw ex; }
     }
@@ -225,17 +225,17 @@ public final class CdpBootstrap {
     private void ensureLoggedInHeadful() throws IOException {
         try {
             CdpDeepSeek probe = new CdpDeepSeek(session, loginHandler);
-            try { probe.open(); } catch (Exception ex) { AppLogger.info("CdpBootstrap(headful): probe.open failed (expected on sign_in): " + ex.getMessage()); }
+            try { probe.open(); } catch (Exception ex) { AppLogger.info("CdpBootstrap(headful): probe.open failed (expected when login is required): " + ex.getMessage()); }
             boolean loggedIn = false;
             try { loggedIn = probe.checkLoggedIn(); } catch (Exception ignored) { }
             if (loggedIn) {
                 AppLogger.info("CdpBootstrap(headful): session valid");
-                emitStatus("Сессия DeepSeek активна.");
+                emitStatus("Сессия Qwen активна.");
                 try { probe.closeActiveTab(); } catch (Exception ignored) { }
                 return;
             }
             AppLogger.info("CdpBootstrap(headful): not logged in; user must log in via visible window");
-            emitStatus("Окно авторизации DeepSeek открыто. Пожалуйста, войдите в аккаунт. Окно нельзя закрывать во время работы.");
+            emitStatus("Окно авторизации Qwen открыто. Пожалуйста, войдите в аккаунт. Окно нельзя закрывать во время работы.");
             long deadline = System.currentTimeMillis() + LOGIN_WAIT_MS;
             while (System.currentTimeMillis() < deadline) {
                 Thread.sleep(5_000L);
@@ -245,7 +245,7 @@ public final class CdpBootstrap {
                     return;
                 }
             }
-            throw new IOException("Логин в DeepSeek не выполнен за 2 минуты. Нажмите Play для повторной попытки.");
+            throw new IOException("Логин в Qwen не выполнен за 2 минуты. Нажмите Play для повторной попытки.");
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
             try { stopChromeAndSession(); } catch (Exception ignored) { }
@@ -256,23 +256,23 @@ public final class CdpBootstrap {
     private synchronized void ensureLoggedInOrRelogin() throws IOException {
         try {
             CdpDeepSeek probe = new CdpDeepSeek(session, loginHandler);
-            // FIX33: probe.open may fail on sign_in (input not found); do not propagate.
+            // FIX33: probe.open may fail when login is required (input not found); do not propagate.
             boolean loggedIn = false;
             try {
                 probe.open();
                 loggedIn = probe.checkLoggedIn();
             } catch (Exception probeEx) {
-                AppLogger.info("CdpBootstrap: headless probe.open failed (expected on sign_in): " + probeEx.getMessage());
+                AppLogger.info("CdpBootstrap: headless probe.open failed (expected when login is required): " + probeEx.getMessage());
                 try { loggedIn = probe.checkLoggedIn(); } catch (Exception ignored) { }
             }
             try { probe.closeActiveTab(); } catch (Exception ignored) { }
             if (loggedIn) {
                 AppLogger.info("CdpBootstrap: session valid, no relogin needed");
-                emitStatus("Сессия DeepSeek активна.");
+                emitStatus("Сессия Qwen активна.");
                 return;
             }
             AppLogger.info("CdpBootstrap: session missing, restarting headful Chrome for login (port " + port + ")");
-            emitStatus("Ожидайте, открывается окно авторизации DeepSeek. Пожалуйста, войдите в аккаунт.");
+            emitStatus("Ожидайте, открывается окно авторизации Qwen. Пожалуйста, войдите в аккаунт.");
             stopChromeAndSession();
             PortOwner preHeadfulOwner = ChromeProcessLauncher.inspectPort(port);
             AppLogger.info("CdpBootstrap.ensureLoggedInOrRelogin: port owner before headful = " + preHeadfulOwner.kind() + " pid=" + preHeadfulOwner.pid());
@@ -286,16 +286,16 @@ public final class CdpBootstrap {
 
             CdpDeepSeek headfulProbe = new CdpDeepSeek(session, loginHandler);
 
-            // FIX33: headfulProbe.open may fail on sign_in; forced navigate below still works.
+            // FIX33: headfulProbe.open may fail when login is required; forced navigate below still works.
             try {
                 headfulProbe.open();
             } catch (Exception headfulOpenEx) {
-                AppLogger.info("CdpBootstrap: headfulProbe.open failed (expected on sign_in): " + headfulOpenEx.getMessage());
+                AppLogger.info("CdpBootstrap: headfulProbe.open failed (expected when login is required): " + headfulOpenEx.getMessage());
             }
 
 
 
-            // FIX31: verify headful tab is on DeepSeek; otherwise force navigate.
+            // FIX31: verify headful tab is on Qwen; otherwise force navigate.
 
             try {
 
@@ -305,11 +305,11 @@ public final class CdpBootstrap {
 
                 AppLogger.info("CdpBootstrap.ensureLoggedInOrRelogin: headful URL after open = " + headfulUrl);
 
-                if (headfulUrl == null || !headfulUrl.contains("deepseek.com")) {
+                if (headfulUrl == null || !headfulUrl.contains(QWEN_HOST)) {
 
-                    AppLogger.warn("CdpBootstrap.ensureLoggedInOrRelogin: headful tab not on DeepSeek; forcing navigate to " + "https://chat.deepseek.com/");
+                    AppLogger.warn("CdpBootstrap.ensureLoggedInOrRelogin: headful tab not on Qwen; forcing navigate to " + "https://chat.qwen.ai/");
 
-                    try { headfulProbe.navigate("https://chat.deepseek.com/"); } catch (Exception ignored) { }
+                    try { headfulProbe.navigate("https://chat.qwen.ai/"); } catch (Exception ignored) { }
 
                     Thread.sleep(3000L);
 
@@ -345,7 +345,7 @@ public final class CdpBootstrap {
 
                 emitStatus("Логин не выполнен за 2 минуты. Окно авторизации закрыто. Нажмите Play, чтобы попробовать снова.");
 
-                throw new IOException("Логин в DeepSeek не выполнен за 2 минуты. Окно авторизации закрыто. Нажмите Play для повторной попытки.");
+                throw new IOException("Логин в Qwen не выполнен за 2 минуты. Окно авторизации закрыто. Нажмите Play для повторной попытки.");
 
             }
 
@@ -594,10 +594,10 @@ public final class CdpBootstrap {
                 List<CdpTabInfo> remaining = http.list();
                 for (CdpTabInfo t : remaining) {
                     String url = t.url() == null ? "" : t.url();
-                    if (url.contains(DEEPSEEK_HOST)) { if (http.closeTab(t.id())) forcedClosed++; }
+                    if (url.contains(QWEN_HOST)) { if (http.closeTab(t.id())) forcedClosed++; }
                 }
-                if (forcedClosed > 0) AppLogger.info("CdpBootstrap.stop: force-closed " + forcedClosed + " leftover deepseek tab(s)");
-                else AppLogger.info("CdpBootstrap.stop: no leftover deepseek tabs");
+                if (forcedClosed > 0) AppLogger.info("CdpBootstrap.stop: force-closed " + forcedClosed + " leftover qwen tab(s)");
+                else AppLogger.info("CdpBootstrap.stop: no leftover qwen tabs");
             } else if (session != null) {
                 AppLogger.info("CdpBootstrap.stop: adopted Chrome left running (no owned process)");
             }

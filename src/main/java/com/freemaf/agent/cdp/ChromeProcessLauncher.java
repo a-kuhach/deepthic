@@ -28,17 +28,6 @@ public final class ChromeProcessLauncher {
 
     private ChromeProcessLauncher() {}
 
-    private static String resolveFirstIpv4(String host) {
-        try {
-            for (java.net.InetAddress addr : java.net.InetAddress.getAllByName(host)) {
-                if (addr instanceof java.net.Inet4Address) return addr.getHostAddress();
-            }
-        } catch (Exception e) {
-            AppLogger.warn("resolveFirstIpv4(" + host + "): " + e.getMessage());
-        }
-        return null;
-    }
-
     public static Path resolveProfilePath() {
         return Path.of(PROFILE_DIR).toAbsolutePath().normalize();
     }
@@ -69,63 +58,7 @@ public final class ChromeProcessLauncher {
 
         }
 
-        List<String> args = new ArrayList<>();
-
-        args.add(resolveChromePath());
-
-        args.add("--remote-debugging-port=" + port);
-
-        args.add("--remote-allow-origins=*");
-
-        args.add("--user-data-dir=" + profilePath);
-        // HIF-FIX: hif-dliq.deepseek.com is IPv6-only today (HuaweiCloud WAF backend).
-        // On clients without working IPv6 route the SSE stream fails with ERR_NAME_NOT_RESOLVED.
-        // MAP hif-dliq to an IPv4 CloudFront edge (same *.deepseek.com cert, Host header preserved).
-        if (!"false".equalsIgnoreCase(System.getProperty("freemaf.hifFix", "true"))) {
-            String hifFixIp = resolveFirstIpv4("hif-leim.deepseek.com");
-            if (hifFixIp == null) hifFixIp = "3.173.21.63"; // last-known-good 2026-11-09
-            args.add("--host-resolver-rules=MAP hif-dliq.deepseek.com " + hifFixIp);
-            AppLogger.info("HIF-FIX: mapped hif-dliq.deepseek.com -> " + hifFixIp);
-        }
-
-        args.add("--no-first-run");
-
-        args.add("--no-default-browser-check");
-
-        args.add("--disable-sync");
-
-        args.add("--disable-backgrounding-occluded-windows");
-
-        args.add("--disable-renderer-backgrounding");
-
-        args.add("--disable-features=CalculateNativeWinOcclusion");
-
-        args.add("--hide-crash-restore-bubble");
-
-        args.add("--disable-session-crashed-bubble");
-
-        args.add("--disable-blink-features=AutomationControlled");
-
-
-
-
-
-
-
-
-
-        if (headless) {
-            // FIX82: use --headless=old which does not create a native Chrome_WidgetWin_1 window.
-            args.add("--headless=new");
-            args.add("--window-position=-32000,-32000");
-            args.add("--disable-gpu");
-            args.add("--no-sandbox");
-            AppLogger.info("FIX85: chrome.exe --headless=new (window will be hidden by hunter)");
-        } else {
-
-            args.add("--no-startup-window");
-
-        }
+        List<String> args = buildArgs(headless, port, profilePath);
 
 
 
@@ -165,6 +98,36 @@ public final class ChromeProcessLauncher {
 
     }
 
+
+    static List<String> buildArgs(boolean headless, int port, Path profilePath) {
+        List<String> args = new ArrayList<>();
+        args.add(resolveChromePath());
+        args.add("--remote-debugging-port=" + port);
+        args.add("--remote-allow-origins=*");
+        args.add("--user-data-dir=" + profilePath);
+        args.add("--no-first-run");
+        args.add("--no-default-browser-check");
+        args.add("--disable-sync");
+        args.add("--disable-backgrounding-occluded-windows");
+        args.add("--disable-renderer-backgrounding");
+        args.add("--disable-features=CalculateNativeWinOcclusion");
+        args.add("--hide-crash-restore-bubble");
+        args.add("--disable-session-crashed-bubble");
+        args.add("--disable-blink-features=AutomationControlled");
+        if (headless) {
+            // FIX82: use --headless=old which does not create a native Chrome_WidgetWin_1 window.
+            args.add("--headless=new");
+            args.add("--window-position=-32000,-32000");
+            args.add("--disable-gpu");
+            args.add("--no-sandbox");
+            AppLogger.info("FIX85: chrome.exe --headless=new (window will be hidden by hunter)");
+        } else {
+            args.add("--no-startup-window");
+            args.add("--window-size=1600,1000");
+            args.add("--start-maximized");
+        }
+        return args;
+    }
 
     public static Process start(int port) throws IOException {
         return start(false, port);

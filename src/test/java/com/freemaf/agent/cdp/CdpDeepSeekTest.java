@@ -171,7 +171,7 @@ class CdpDeepSeekTest {
 
         assumeTrue(deepSeek.checkLoggedIn(), "no DeepSeek session; skipping navigate test");
 
-        assertDoesNotThrow(() -> deepSeek.navigate("https://chat.deepseek.com/"));
+        assertDoesNotThrow(() -> deepSeek.navigate("https://chat.qwen.ai/"));
 
         assertDoesNotThrow(() -> deepSeek.waitForInput(10_000L));
 

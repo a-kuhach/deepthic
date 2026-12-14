@@ -4,10 +4,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
-
 import java.lang.reflect.Field;
+import java.util.Map;
 import java.util.concurrent.TimeoutException;
-
+import java.util.concurrent.atomic.AtomicReference;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -37,21 +38,34 @@ class CdpDeepSeekWaitForInputTest {
     }
 
     @Test
-    void waitForInputSucceedsImmediately() throws Exception {
+    void waitForInputSucceedsImmediatelyOnQwenComposer() throws Exception {
         TabSession tab = mock(TabSession.class);
-        when(tab.send(eq("Runtime.evaluate"), any())).thenReturn(nestedValue("true"));
+        AtomicReference<String> firstExpr = new AtomicReference<>();
+        when(tab.send(eq("Runtime.evaluate"), any())).thenAnswer(inv -> {
+            Map<String, Object> p = inv.getArgument(1);
+            String expr = String.valueOf(p.get("expression"));
+            firstExpr.compareAndSet(null, expr);
+            return nestedValue("true");
+        });
         dsWithTab(tab).waitForInput(2000L);
+        String expr = firstExpr.get();
+        assertTrue(expr != null && expr.contains("textarea.message-input-textarea"), "must query the Qwen composer: " + expr);
+        assertFalse(expr.contains("textarea[name=search]"), "legacy DeepSeek composer selector must be gone: " + expr);
     }
 
     @Test
-    void waitForInputTimeoutMessageContainsDiagnostic() throws Exception {
+    void waitForInputTimeoutMessageContainsGenericDiagnostic() throws Exception {
         TabSession tab = mock(TabSession.class);
         when(tab.send(eq("Runtime.evaluate"), any())).thenReturn(nestedValue("false"));
-        TimeoutException ex = assertThrows(TimeoutException.class,
-                () -> dsWithTab(tab).waitForInput(300L));
+        TimeoutException ex = assertThrows(TimeoutException.class, () -> dsWithTab(tab).waitForInput(300L));
         String msg = ex.getMessage() == null ? "" : ex.getMessage();
         assertTrue(msg.contains("url="), "message should contain url=, got: " + msg);
-        assertTrue(msg.contains("hasMarkdown="), "message should contain hasMarkdown=, got: " + msg);
+        assertTrue(msg.contains("title="), "message should contain title=, got: " + msg);
         assertTrue(msg.contains("readyState="), "message should contain readyState=, got: " + msg);
+        assertTrue(msg.contains("hasAnswer="), "message should contain hasAnswer=, got: " + msg);
+        assertTrue(msg.contains("bodyLen="), "message should contain bodyLen=, got: " + msg);
+        assertFalse(msg.contains("hasMarkdown"), "legacy hasMarkdown diagnostic must be gone: " + msg);
+        assertFalse(msg.contains("CloudFront"), "DeepSeek-specific advice must be gone: " + msg);
+        assertFalse(msg.contains("deepseek"), "DeepSeek-specific advice must be gone: " + msg);
     }
 }

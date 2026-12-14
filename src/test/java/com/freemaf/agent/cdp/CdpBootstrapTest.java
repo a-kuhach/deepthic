@@ -295,11 +295,11 @@ class CdpBootstrapTest {
 
             String url = t.url() == null ? "" : t.url();
 
-            if (url.contains("deepseek.com")) deepseekCount++;
+            if (url.contains("qwen.ai")) deepseekCount++;
 
         }
 
-        assertEquals(0, deepseekCount, "deepseek tabs remained after stop()");
+        assertEquals(0, deepseekCount, "qwen tabs remained after stop()");
 
         bootstrap = null;
 

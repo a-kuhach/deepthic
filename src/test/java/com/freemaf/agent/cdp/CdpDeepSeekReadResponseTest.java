@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.util.Map;
+import org.mockito.ArgumentCaptor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -14,6 +16,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.verify;
 
 class CdpDeepSeekReadResponseTest {
 
@@ -142,10 +146,27 @@ class CdpDeepSeekReadResponseTest {
     }
 
     @Test
-    void clickRegenerateReturnsTrueOnSvgMatch() throws Exception {
+    void clickRegenerateReturnsTrueOnQwenControlClick() throws Exception {
         TabSession tab = mock(TabSession.class);
-        when(tab.send(eq("Runtime.evaluate"), any())).thenReturn(nestedValue("clicked-svg"));
+        when(tab.send(eq("Runtime.evaluate"), any())).thenReturn(nestedValue("clicked-regenerate"));
         assertTrue(dsWithTab(tab).clickRegenerate());
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void clickRegenerateExprUsesQwenStructuralControl() throws Exception {
+        TabSession tab = mock(TabSession.class);
+        when(tab.send(eq("Runtime.evaluate"), any())).thenReturn(nestedValue("clicked-regenerate"));
+        assertTrue(dsWithTab(tab).clickRegenerate());
+        ArgumentCaptor<Map> captor = ArgumentCaptor.forClass(Map.class);
+        verify(tab, atLeastOnce()).send(eq("Runtime.evaluate"), captor.capture());
+        String expr = String.valueOf(captor.getValue().get("expression"));
+        assertTrue(expr.contains("div.chat-response-message-right"), "must scope to the Qwen assistant slot");
+        assertTrue(expr.contains("-regenerate"), "must match the regenerate action-control class token");
+        assertTrue(expr.contains("#qwpcicon-refresh"), "must match the regenerate icon id");
+        assertFalse(expr.contains("M7.92136"), "DeepSeek SVG path must be gone");
+        assertFalse(expr.contains("Read aloud"), "DeepSeek Read-aloud fallback must be gone");
+        assertFalse(expr.contains("ds-flex"), "DeepSeek action bar must be gone");
     }
 
     // ---- S2.3-fix1 / AUD-76: decideResponseText contract ----

@@ -42,10 +42,12 @@ public final class CdpDeepSeek {
 
 
 
-    private static final String DEEPSEEK_URL = "https://chat.deepseek.com/";
+    private static final String QWEN_URL = "https://chat.qwen.ai/";
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private static final long POLL_INTERVAL_MS = 500L;
+    // Dual-variant poll cadence (not a timeout): every dual wait is bounded by the caller deadline.
+    private static final long DUAL_POLL_MS = 150L;
 
     private static final int STABLE_ITERATIONS = 20;
     private static final int STABLE_ITERATIONS_WITH_BTN = 8;
@@ -151,7 +153,6 @@ public final class CdpDeepSeek {
         }
 
         enableNetworkDiagnostics();
-        installHifRewrite();
 
     }
 
@@ -230,15 +231,13 @@ public final class CdpDeepSeek {
 
         enableNetworkDiagnostics();
 
-        navigate(DEEPSEEK_URL);
-        installHifRewrite();
+        navigate(QWEN_URL);
 
-        // FIX35: fast-fail if redirected to sign_in (cold profile, CloudFront sign_in response).
-        // Saves ~13 s per open() call when not logged in.
+        // Qwen login gate: the login marker is the only authority (no URL-keyword heuristic).
+        // CdpBootstrap catches this and waits for a manual login in the visible window.
         sleep(2000L);
-        String urlAfterNav = evaluate("String(location.href)");
-        if (urlAfterNav != null && (urlAfterNav.contains("/sign_in") || urlAfterNav.contains("/signin") || urlAfterNav.contains("/login"))) {
-            throw new IllegalStateException("FIX35: sign_in detected after navigate (" + urlAfterNav + "); fast-fail");
+        if (!checkLoggedIn()) {
+            throw new IllegalStateException("Qwen login required: " + DeepSeekSelectors.LOGIN_MARKER + " absent after navigate to " + QWEN_URL + "; log in inside the Chrome window");
         }
 
 
@@ -257,6 +256,15 @@ public final class CdpDeepSeek {
             }
         }
 
+
+        String layoutHtmlClass = evaluate("String(document.documentElement.className)");
+        String layoutWmsStr = evaluate("String(document.querySelectorAll('[class*=" + DeepSeekSelectors.DESKTOP_PREFIX + "]').length)");
+        int layoutWms = 0;
+        try { layoutWms = Integer.parseInt(layoutWmsStr.trim()); } catch (Exception ignored) { }
+        boolean layoutMobile = layoutHtmlClass != null && layoutHtmlClass.toLowerCase().contains("mobile");
+        if (layoutMobile || layoutWms == 0) {
+            throw new IllegalStateException("Qwen desktop layout required: widen the Chrome window (htmlClass=" + layoutHtmlClass + ", wms=" + layoutWms + "); mobile layout is out of scope");
+        }
 
         int landedCount = 0;
         for (int poll = 0; poll < 4; poll++) {
@@ -304,48 +312,13 @@ public final class CdpDeepSeek {
         
 try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
 
-        // Ensure DeepThink and Search are enabled before sending any prompt
-
-        if (!ensureDeepThinkAndSearchEnabled()) {
-
-            throw new IllegalStateException("DeepThink/Search cannot be enabled; refusing to start work");
-
-        }
         String postUrl = evaluate("String(location.href)");
         int postCount = countAnyMessages();
         AppLogger.info("CdpDeepSeek.open: post-click URL=" + postUrl + " count=" + postCount);
+        if (countAssistantMessages() > 0) {
+            throw new IllegalStateException("CdpDeepSeek.open: fresh chat required, assistant answers present after the fresh-chat control");
+        }
 
-        // FIX17-DIAG: action-bar dump
-
-        try {
-
-            if (postCount > 0) {
-
-                String abDump = evaluate(
-
-                        "JSON.stringify({"
-
-                        + "actionBars:Array.from(document.querySelectorAll('div.ds-flex')).map(function(e){return {"
-
-                        + "className:(e.className||'').toString().slice(0,100),"
-
-                        + "innerButtons:Array.from(e.querySelectorAll('button, [role=button], [class*=icon]')).map(function(b){return {"
-
-                        + "tag:b.tagName,aria:(b.getAttribute('aria-label')||''),testid:(b.getAttribute('data-testid')||''),className:(b.className||'').toString().slice(0,60)"
-
-                        + "};}),"
-
-                        + "text:(e.textContent||'').trim().slice(0,60)"
-
-                        + "};})"
-
-                        + "})");
-
-                AppLogger.info("FIX17-DIAG open action-bar dump: " + abDump);
-
-            }
-
-        } catch (Exception abEx) { AppLogger.warn("FIX17-DIAG action-bar dump error: " + abEx.getMessage()); }
 
     }
 
@@ -357,15 +330,16 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
             String title = evaluate("String(document.title)");
             String outerLen = evaluate("String(document.documentElement.outerHTML.length)");
             String innerLen = evaluate("String((document.body && document.body.innerText || '').length)");
-            String textareaCount = evaluate("String(document.querySelectorAll('textarea').length)");
-            String searchTa = evaluate("String(document.querySelectorAll('textarea[name=search]').length)");
-            String ceCount = evaluate("String(document.querySelectorAll('[contenteditable]').length)");
-            String iframeCount = evaluate("String(document.querySelectorAll('iframe').length)");
+            String inputCount = evaluate("String(document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.INPUT) + "\").length)");
+            String answerCount = evaluate("String(document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.ASSISTANT_MESSAGE) + "\").length)");
+            String loginCount = evaluate("String(document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.LOGIN_MARKER) + "\").length)");
+            String desktopCount = evaluate("String(document.querySelectorAll('[class*=" + DeepSeekSelectors.DESKTOP_PREFIX + "]').length)");
+            String mobileCount = evaluate("String(document.querySelectorAll('[class*=" + DeepSeekSelectors.MOBILE_PREFIX + "]').length)");
             String bodySnip = evaluate("String(((document.body && document.body.innerText) || '').substring(0, 200))");
             AppLogger.warn("CdpDeepSeek TIMEOUT-DIAG: href=" + href + " title=" + title
                 + " outerLen=" + outerLen + " innerLen=" + innerLen
-                + " textareas=" + textareaCount + " searchTa=" + searchTa
-                + " contenteditables=" + ceCount + " iframes=" + iframeCount
+                + " input=" + inputCount + " answers=" + answerCount + " login=" + loginCount
+                + " desktop=" + desktopCount + " mobile=" + mobileCount
                 + " bodySnippet=[" + bodySnip + "]");
         } catch (Exception e) {
             AppLogger.warn("CdpDeepSeek TIMEOUT-DIAG failed: " + e.getMessage());
@@ -396,110 +370,41 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
 
 
 
+    /**
+     * Language-agnostic fresh chat. Primary strategy: the Qwen root URL lands on a fresh chat
+     * (verified live 2026-12-14). Fallback: the first entry of the sidebar fixed list, addressed
+     * structurally because its aria-label is localized. NOT_FOUND lets the bounded retry re-check.
+     */
     private String clickNewChat() {
-
-        String expr =
-
-                "(function(){" +
-
-                "var nodes=document.querySelectorAll('*');" +
-
-                "for(var i=0;i<nodes.length;i++){" +
-
-                "  var el=nodes[i];" +
-
-                "  if(el.children.length===0 && el.textContent && el.textContent.trim()==='New chat'){" +
-
-                "    var p=el;" +
-
-                "    for(var j=0;j<6 && p;j++){" +
-
-                "      var r=p.getAttribute && p.getAttribute('role');" +
-
-                "      if(r==='button'){p.click();return 'clicked-role-button';}" +
-
-                "      if(p.tagName==='BUTTON'){p.click();return 'clicked-BUTTON';}" +
-
-                "      if(p.tagName==='A'){p.click();return 'clicked-A';}" +
-
-                "      p=p.parentElement;" +
-
-                "    }" +
-
-                "    el.click();" +
-
-                "    return 'clicked-leaf';" +
-
-                "  }" +
-
-                "}" +
-
-                "var byTestId=document.querySelector('[data-testid*=\"new-chat\"], [data-testid*=\"new_chat\"], [data-testid*=\"newChat\"]');" +
-
-                "if(byTestId){byTestId.click();return 'clicked-testid';}" +
-
-                "var byAria=document.querySelector('[aria-label*=\"New chat\" i], [aria-label*=\"Новый чат\" i], [aria-label*=\"新对话\" i]');" +
-
-                "if(byAria){byAria.click();return 'clicked-aria';}" +
-
-                "var partial=document.querySelectorAll('div, span, button, a');" +
-
-                "for(var k=0;k<partial.length;k++){" +
-
-                "  var e2=partial[k];" +
-
-                "  var t=(e2.textContent||'').trim();" +
-
-                "  if(t.length>0 && t.length<40 && (t.indexOf('New chat')>=0 || t.indexOf('Новый чат')>=0 || t.indexOf('新对话')>=0)){" +
-
-                "    var q=e2;" +
-
-                "    for(var m=0;m<6 && q;m++){" +
-
-                "      if(q.tagName==='BUTTON'||q.tagName==='A'||(q.getAttribute&&q.getAttribute('role')==='button')){q.click();return 'clicked-partial-'+q.tagName;}" +
-
-                "      q=q.parentElement;" +
-
-                "    }" +
-
-                "    e2.click();return 'clicked-partial-leaf';" +
-
-                "  }" +
-
-                "}" +
-
-                "var anchors=document.querySelectorAll('a[href=\"/\"], a[href=\"https://chat.deepseek.com/\"]');" +
-
-                "for(var n=0;n<anchors.length;n++){" +
-
-                "  var a=anchors[n];" +
-
-                "  var par=a.closest('nav, aside, [class*=\"sidebar\"], [class*=\"sider\"]');" +
-
-                "  if(par){a.click();return 'clicked-anchor-nav';}" +
-
-                "}" +
-
-                "return 'NOT_FOUND';" +
-
-                "})()";
-
-        String result = evaluate(expr);
-
-        if ("NOT_FOUND".equals(result)) {
-
+        if ("fresh".equals(freshChatState())) return "already-fresh";
+        String href = evaluate("String(location.href)");
+        if (href == null || !href.startsWith(QWEN_URL)) {
             try {
-
-                String dump = evaluate("JSON.stringify(Array.from(document.querySelectorAll('button, [role=button], a')).slice(0,50).map(function(e){return {tag:e.tagName,role:e.getAttribute('role')||'',aria:e.getAttribute('aria-label')||'',testid:e.getAttribute('data-testid')||'',cls:(e.className||'').toString().slice(0,60),text:(e.textContent||'').trim().slice(0,40)};}))");
-
-                AppLogger.info("CdpDeepSeek.clickNewChat NOT_FOUND, sidebar dump: " + dump);
-
-            } catch (Exception ignored) { }
-
+                navigate(QWEN_URL);
+            } catch (Exception e) {
+                AppLogger.warn("CdpDeepSeek.clickNewChat: root navigate failed: " + e.getMessage());
+            }
+            return "NOT_FOUND";
         }
+        String expr = "(function(){var l=document.querySelector('div.sidebar-entry-fixed-list');"
+                + "if(!l)return 'NOT_FOUND';"
+                + "var it=l.querySelector('div.sidebar-entry-fixed-list__item');"
+                + "if(!it)return 'NOT_FOUND';"
+                + "it.click();return 'clicked';})()";
+        String clicked = evaluate(expr);
+        if (!"clicked".equals(clicked)) {
+            AppLogger.info("CdpDeepSeek.clickNewChat: sidebar fresh-chat control not found");
+            return "NOT_FOUND";
+        }
+        return "fresh".equals(freshChatState()) ? "clicked-sidebar-fresh" : "NOT_FOUND";
+    }
 
-        return result;
-
+    /** Fresh chat = composer present and zero assistant answers. */
+    private String freshChatState() {
+        String expr = "(function(){var i=document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.INPUT) + "\").length;"
+                + "var a=document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.ASSISTANT_MESSAGE) + "\").length;"
+                + "return (i>0&&a===0)?'fresh':'not-fresh';})()";
+        return evaluate(expr);
     }
 
 
@@ -543,45 +448,23 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
 
 
     public boolean checkLoggedIn() {
-
         try {
-
-            String url = evaluate("location.href");
-
-            if (url == null) return false;
-
-            if (url.contains("accounts.google.com")
-
-                    || url.contains("/signin")
-
-                    || url.contains("/sign_in")
-
-                    || url.contains("/login")
-
-                    || url.contains("oauth")) {
-
-                return false;
-
-            }
-
-            String has = evaluate(
-
-                    "String(!!document.querySelector(\"" + escapeJs(DeepSeekSelectors.INPUT) + "\")"
-
-                            + " || !!document.querySelector('div.ds-markdown'))");
-
+            String has = evaluate("String(!!document.querySelector(\"" + escapeJs(DeepSeekSelectors.LOGIN_MARKER) + "\"))");
             return "true".equals(has);
-
         } catch (Exception e) {
-
             return false;
-
         }
-
     }
 
-
-
+    /** Account nickname for the profile pool key; empty when absent. Plan badge and avatar are never identity. */
+    public String readNickname() {
+        try {
+            String v = evaluate("String(((document.querySelector(\"" + escapeJs(DeepSeekSelectors.NICKNAME) + "\") || {}).textContent) || '')");
+            return v == null ? "" : v.trim();
+        } catch (Exception e) {
+            return "";
+        }
+    }
     public boolean ensureSession(long loginWaitMs) throws Exception {
 
         if (checkLoggedIn()) return true;
@@ -607,15 +490,14 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
         long deadline = start + timeoutMs;
         long midLog = start + 5_000L;
         boolean midLogged = false;
-        String expr = "String(!!document.querySelector(\""
-                + escapeJs(DeepSeekSelectors.INPUT) + "\"))";
+        String expr = "String(!!document.querySelector(\"" + escapeJs(DeepSeekSelectors.INPUT) + "\"))";
         while (System.currentTimeMillis() < deadline) {
             if ("true".equals(evaluate(expr))) return;
             long now = System.currentTimeMillis();
             if (!midLogged && now >= midLog) {
                 String url = evaluate("String(location.href)");
-                String hasMd = evaluate("String(!!document.querySelector('div.ds-markdown'))");
-                AppLogger.info("CdpDeepSeek.waitForInput: still waiting at 5s, url=" + url + ", hasMarkdown=" + hasMd);
+                String hasAnswer = evaluate("String(!!document.querySelector(\"" + escapeJs(DeepSeekSelectors.ASSISTANT_MESSAGE) + "\"))");
+                AppLogger.info("CdpDeepSeek.waitForInput: still waiting at 5s, url=" + url + ", hasAnswer=" + hasAnswer);
                 midLogged = true;
             }
             sleep(POLL_INTERVAL_MS);
@@ -623,46 +505,11 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
         String url = evaluate("String(location.href)");
         String title = evaluate("String(document.title)");
         String rs = evaluate("String(document.readyState || 'unknown')");
-        String hasMd = evaluate("String(!!document.querySelector('div.ds-markdown'))");
+        String hasAnswer = evaluate("String(!!document.querySelector(\"" + escapeJs(DeepSeekSelectors.ASSISTANT_MESSAGE) + "\"))");
         String bodyLen = evaluate("String((document.body && document.body.innerText || '').length)");
-        String diag = "url=" + url + " title=" + title + " readyState=" + rs + " hasMarkdown=" + hasMd + " bodyLen=" + bodyLen;
-
-        // FIX29: CloudFront/WAF block detection (title=ERROR: The request could not be satisfied, small bodyLen)
-
-        String bodySnippet = evaluate("String(((document.body && document.body.innerText) || '').slice(0, 200))");
-
-        boolean cfBlocked = title != null
-
-                && (title.contains("request could not be satisfied") || title.startsWith("ERROR"))
-
-                && url != null && !url.contains("/sign_in") && !url.contains("/signin")
-
-                && bodyLen != null && Long.parseLong(bodyLen) < 1500L;
-
-        if (cfBlocked) {
-
-            String msg = "CloudFront/WAF блокирует доступ к chat.deepseek.com (title=\"" + title + "\", bodyLen=" + bodyLen + "). "
-
-                    + "Причины: (1) IP/страна заблокированы CloudFront — включите/смените VPN (не RU, не датацентр); "
-
-                    + "(2) rate-limit по IP после серии запросов — подождите 15-30 мин; "
-
-                    + "(3) Chrome Secure DNS (DoH) конфликтует — chrome://settings/security → Use secure DNS → выключить или 'With your current service provider'; "
-
-                    + "(4) профиль cdp-profile повреждён — удалите agent/cache/cdp-profile (потеряется логин). "
-
-                    + "Body: " + bodySnippet;
-
-            AppLogger.warn("CdpDeepSeek.waitForInput: FIX29 CloudFront blocked — " + msg);
-
-            throw new IllegalStateException(msg);
-
-        }
-
+        String diag = "url=" + url + " title=" + title + " readyState=" + rs + " hasAnswer=" + hasAnswer + " bodyLen=" + bodyLen;
         AppLogger.warn("CdpDeepSeek.waitForInput TIMEOUT after " + timeoutMs + "ms: " + diag);
-
         throw new TimeoutException("input not found within " + timeoutMs + " ms [" + diag + "]");
-
     }
 
     public String evaluate(String expression) {
@@ -718,7 +565,7 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
             netDiagApiRequests = 0;
             AppLogger.info("NET-DIAG: sendMessage start, textLen=" + text.length() + ", preCount=" + lastPreSendCount);
         }
-        String snapText = readLastResponse();
+        String snapText = readLastResponseSignal();
         lastPreSendText = (snapText == null) ? "" : snapText;
 
         String preHref = evaluate("String(location.href)");
@@ -733,24 +580,59 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
 
         sleep(300L);
 
-        
-final int SAFE_CAP = 20000;
-        String maxLenStr = evaluate("String(((document.querySelector('" + escapeJsSingleQuoted(DeepSeekSelectors.INPUT) + "') || {}).maxLength) || 0)");
-        int maxLen = 0;
-        try { maxLen = Integer.parseInt(maxLenStr.trim()); } catch (Exception ignored) { maxLen = 0; }
-        // textarea.maxLength is usually unset (0/-1) on DeepSeek; React's internal
-        // character counter enforces the real limit by disabling the Send button.
-        // Hard cap at SAFE_CAP regardless of maxLength to stay below the observed limit.
-        int effectiveCap = (maxLen > 0 && maxLen < SAFE_CAP) ? maxLen : SAFE_CAP;
-        String textForSend = text;
-        if (text.length() > effectiveCap) {
-            int origLen = text.length();
-            int dropped = origLen - effectiveCap;
-            double pct = (dropped * 100.0) / origLen;
-            textForSend = text.substring(0, effectiveCap);
-            AppLogger.warn("CdpDeepSeek.sendMessage: text truncated to cap=" + effectiveCap
-                    + " (maxLength=" + maxLen + ", original=" + origLen
-                    + ", dropped=" + dropped + " chars, " + String.format("%.1f", pct) + "% over)");
+        
+
+final int SAFE_CAP = 20000;
+
+
+        String maxLenStr = evaluate("String(((document.querySelector('" + escapeJsSingleQuoted(DeepSeekSelectors.INPUT) + "') || {}).maxLength) || 0)");
+
+
+        int maxLen = 0;
+
+
+        try { maxLen = Integer.parseInt(maxLenStr.trim()); } catch (Exception ignored) { maxLen = 0; }
+
+
+        // textarea.maxLength is usually unset (0/-1) on DeepSeek; React's internal
+
+
+        // character counter enforces the real limit by disabling the Send button.
+
+
+        // Hard cap at SAFE_CAP regardless of maxLength to stay below the observed limit.
+
+
+        int effectiveCap = (maxLen > 0 && maxLen < SAFE_CAP) ? maxLen : SAFE_CAP;
+
+
+        String textForSend = text;
+
+
+        if (text.length() > effectiveCap) {
+
+
+            int origLen = text.length();
+
+
+            int dropped = origLen - effectiveCap;
+
+
+            double pct = (dropped * 100.0) / origLen;
+
+
+            textForSend = text.substring(0, effectiveCap);
+
+
+            AppLogger.warn("CdpDeepSeek.sendMessage: text truncated to cap=" + effectiveCap
+
+
+                    + " (maxLength=" + maxLen + ", original=" + origLen
+
+
+                    + ", dropped=" + dropped + " chars, " + String.format("%.1f", pct) + "% over)");
+
+
         }
         String safe = escapeJsSingleQuoted(textForSend);
 
@@ -763,13 +645,20 @@ final int SAFE_CAP = 20000;
         String afterInsertText = evaluate("String(((document.querySelector(\"" + escapeJs(DeepSeekSelectors.INPUT) + "\") || {}).value) || '')");
 
         
-int afterInsertLen = afterInsertText.length();
-        AppLogger.info("CdpDeepSeek.sendMessage: afterInsertLen=" + afterInsertLen);
-        if (afterInsertLen == 0) {
-            throw new IllegalStateException("sendMessage: setter produced empty textarea; expected=" + textForSend.length() + " chars");
-        }
-        if (afterInsertLen < textForSend.length()) {
-            AppLogger.warn("CdpDeepSeek.sendMessage: React truncated text after insert; expected=" + textForSend.length() + " actual=" + afterInsertLen);
+int afterInsertLen = afterInsertText.length();
+
+        AppLogger.info("CdpDeepSeek.sendMessage: afterInsertLen=" + afterInsertLen);
+
+        if (afterInsertLen == 0) {
+
+            throw new IllegalStateException("sendMessage: setter produced empty textarea; expected=" + textForSend.length() + " chars");
+
+        }
+
+        if (afterInsertLen < textForSend.length()) {
+
+            AppLogger.warn("CdpDeepSeek.sendMessage: React truncated text after insert; expected=" + textForSend.length() + " actual=" + afterInsertLen);
+
         }
 
         sleep(500L);
@@ -777,83 +666,36 @@ int afterInsertLen = afterInsertText.length();
         if (!"1".equals(tabAlive)) {
             throw new IllegalStateException("sendMessage: active tab is closed or unresponsive");
         }
+        String clickSendExpr = "(function(){var b=document.querySelector(\"" + escapeJs(DeepSeekSelectors.SEND_BUTTON) + "\");if(!b)return 'no-button';var cls=(b.className||'').toString();if(b.disabled||b.getAttribute('aria-disabled')==='true'||/disabled/.test(cls))return 'disabled';b.click();return 'clicked';})()";
+        String refireInputExpr = "(function(){var el=document.querySelector(\"" + escapeJs(DeepSeekSelectors.INPUT) + "\");if(!el)return 'no-input';el.dispatchEvent(new Event('input',{bubbles:true}));return 'input-refired';})()";
         boolean sent = false;
+        String lastSendState = "not-attempted";
         for (int attempt = 1; attempt <= 3 && !sent; attempt++) {
-
             evaluate(focusExpr);
-
             sleep(200L);
-
-            try {
-
-                Map<String, Object> keyDown = new HashMap<>();
-
-                keyDown.put("type", "keyDown");
-
-                keyDown.put("key", "Enter");
-
-                keyDown.put("code", "Enter");
-
-                keyDown.put("windowsVirtualKeyCode", Integer.valueOf(13));
-
-                keyDown.put("nativeVirtualKeyCode", Integer.valueOf(13));
-
-                keyDown.put("text", "\r");
-
-                keyDown.put("unmodifiedText", "\r");
-
-                activeTab.send("Input.dispatchKeyEvent", keyDown);
-
-                sleep(50L);
-
-                Map<String, Object> keyUp = new HashMap<>();
-
-                keyUp.put("type", "keyUp");
-
-                keyUp.put("key", "Enter");
-
-                keyUp.put("code", "Enter");
-
-                keyUp.put("windowsVirtualKeyCode", Integer.valueOf(13));
-
-                keyUp.put("nativeVirtualKeyCode", Integer.valueOf(13));
-
-                activeTab.send("Input.dispatchKeyEvent", keyUp);
-
+            String sendState = evaluate(clickSendExpr);
+            lastSendState = sendState;
+            AppLogger.info("CdpDeepSeek.sendMessage: sendResult=" + sendState + " (attempt " + attempt + ")");
+            if ("clicked".equals(sendState)) {
                 sleep(500L);
-
                 String checkText = evaluate("String(((document.querySelector(\"" + escapeJs(DeepSeekSelectors.INPUT) + "\") || {}).value) || '')");
-
                 if (checkText.isEmpty()) {
-
                     sent = true;
-
-                    AppLogger.info("CdpDeepSeek.sendMessage: enterResult=dispatched-via-CDP (attempt " + attempt + ")");
-
                 } else {
-
-                    AppLogger.warn("CdpDeepSeek.sendMessage: textarea still has " + checkText.length() + " chars after Enter (attempt " + attempt + "), retrying");
-
+                    AppLogger.warn("CdpDeepSeek.sendMessage: textarea still has " + checkText.length() + " chars after send click (attempt " + attempt + "), retrying");
                 }
-
-            } catch (Exception enterEx) {
-
-                AppLogger.warn("CdpDeepSeek.sendMessage: CDP Enter failed: " + enterEx.getMessage());
-
+            } else {
+                evaluate(refireInputExpr);
+                sleep(500L);
             }
-
         }
-
         if (!sent) {
-
-            
-String finalText = evaluate("String(((document.querySelector(\"" + escapeJs(DeepSeekSelectors.INPUT) + "\") || {}).value) || '')");
-            String domMaxLen = evaluate("String(((document.querySelector('" + escapeJsSingleQuoted(DeepSeekSelectors.INPUT) + "') || {}).maxLength) || 0)");
+            String finalText = evaluate("String(((document.querySelector(\"" + escapeJs(DeepSeekSelectors.INPUT) + "\") || {}).value) || '')");
+            String domMaxLen = evaluate("String(((document.querySelector('" + escapeJsSingleQuoted(DeepSeekSelectors.INPUT) + "') || {}).maxLength) || 0)");
             try { dumpTimeoutDiagnostic(); } catch (Exception diagEx) { AppLogger.warn("dumpTimeoutDiagnostic failed: " + diagEx.getMessage()); }
-            throw new IllegalStateException("sendMessage failed: textarea still contains " + finalText.length()
-                    + " chars after 3 Enter attempts; maxLength=" + domMaxLen
+            throw new IllegalStateException("sendMessage failed: textarea still contains " + finalText.length()
+                    + " chars after 3 send-button attempts; lastState=" + lastSendState + "; maxLength=" + domMaxLen
                     + ", attempted=" + textForSend.length() + " chars, original=" + text.length() + " chars");
-
         }
 
         sleep(500L);
@@ -878,311 +720,49 @@ String finalText = evaluate("String(((document.querySelector(\"" + escapeJs(Deep
 
 
 
+    /**
+     * Clicks the Qwen regenerate control of the LAST assistant answer.
+     * Language-agnostic structural identification, live-verified on the TEST profile:
+     * the action-bar button carries the class token suffix -regenerate
+     * (qwen-chat-package-comp-new-action-control-container-regenerate) and an svg use
+     * referencing #qwpcicon-refresh. No localized aria-label, no DeepSeek SVG path,
+     * no Read-aloud bar fallback. Polls up to 10 s; returns true only when a click was issued.
+     */
     public boolean clickRegenerate() {
-
         long deadline = System.currentTimeMillis() + 10000L;
-
         long lastLog = 0L;
-
         while (System.currentTimeMillis() < deadline) {
-
-            String expr =
-
-                    "(function(){" +
-
-                    "var paths = document.querySelectorAll('div.ds-flex svg path');" +
-
-                    "for (var i = paths.length - 1; i >= 0; i--) {" +
-
-                    "  var d = paths[i].getAttribute('d') || '';" +
-
-                    "  if (d.indexOf('M7.92136 0.349152') === 0) {" +
-
-                    "    var btn = paths[i].closest('div[role=button], button');" +
-
-                    "    if (btn && btn.getAttribute('aria-disabled') !== 'true') {" +
-
-                    "      btn.click();" +
-
-                    "      return 'clicked-svg';" +
-
-                    "    }" +
-
-                    "  }" +
-
-                    "}" +
-
-                    "var bars = document.querySelectorAll('div.ds-flex');" +
-
-                    "for (var j = bars.length - 1; j >= 0; j--) {" +
-
-                    "  var btns = bars[j].querySelectorAll('[role=button].ds-button--iconLabelTertiary');" +
-
-                    "  if (btns.length < 5) continue;" +
-
-                    "  var hasReadAloud = false;" +
-
-                    "  for (var k = 0; k < btns.length; k++) {" +
-
-                    "    if ((btns[k].getAttribute('aria-label') || '').indexOf('Read aloud') >= 0) { hasReadAloud = true; break; }" +
-
-                    "  }" +
-
-                    "  if (hasReadAloud && btns.length >= 2) {" +
-
-                    "    btns[1].click();" +
-
-                    "    return 'clicked-bar-pos1';" +
-
-                    "  }" +
-
-                    "}" +
-
-                    "return 'not-found';" +
-
-                    "})()";
-
+            String expr = "(function(){var slots=document.querySelectorAll(\""
+                    + escapeJs(DeepSeekSelectors.ASSISTANT_MESSAGE) + "\");"
+                    + "if(slots.length===0)return \"not-found\";"
+                    + "var last=slots[slots.length-1];"
+                    + "var btns=last.querySelectorAll(\"button\");"
+                    + "for(var i=btns.length-1;i>=0;i--){"
+                    + "var b=btns[i];"
+                    + "if(b.disabled||b.getAttribute(\"aria-disabled\")===\"true\")continue;"
+                    + "var cls=(typeof b.className===\"string\"?b.className:\"\");"
+                    + "var use=b.querySelector(\"use\");"
+                    + "var href=use?(use.getAttribute(\"xlink:href\")||use.getAttribute(\"href\")||\"\"):\"\";"
+                    + "if(cls.indexOf(\"-regenerate\")>=0||href===\"#qwpcicon-refresh\"){"
+                    + "b.click();return \"clicked-regenerate\";}"
+                    + "}"
+                    + "return \"not-found\";})()";
             String res = evaluate(expr);
-
             long now = System.currentTimeMillis();
-
             if (now - lastLog >= 2000L) {
-
                 AppLogger.info("clickRegenerate attempt: " + res);
-
                 lastLog = now;
-
             }
-
             if (res != null && res.startsWith("clicked-")) {
-
                 AppLogger.info("clickRegenerate succeeded: " + res);
-
                 return true;
-
             }
-
-            sleep(500L);
-
+            sleep(POLL_INTERVAL_MS);
         }
-
-        AppLogger.warn("clickRegenerate: button not found after 10s");
-
+        AppLogger.warn("clickRegenerate: Qwen regenerate control not found after 10s");
         return false;
-
     }
 
-
-
-public boolean ensureDeepThinkAndSearchEnabled() {
-
-        boolean ok1 = ensureButtonEnabled(DeepSeekSelectors.DEEP_THINK_TEXTS, "DeepThink");
-
-        boolean ok2 = ensureButtonEnabled(DeepSeekSelectors.SEARCH_TEXTS, "Search");
-
-        return ok1 && ok2;
-
-    }
-
-
-
-    private boolean ensureButtonEnabled(String[] texts, String label) {
-
-        for (int attempt = 1; attempt <= 3; attempt++) {
-
-            String state = evaluateButtonState(texts);
-
-            AppLogger.info("CdpDeepSeek." + label + ": state=" + state + " (attempt " + attempt + ")");
-
-            if ("enabled".equals(state)) return true;
-
-            if ("not-found".equals(state)) {
-
-                AppLogger.warn("CdpDeepSeek." + label + " button not found");
-
-                return false;
-
-            }
-
-            String clickResult = clickButtonByText(texts);
-
-            AppLogger.info("CdpDeepSeek." + label + " click result = " + clickResult);
-
-            sleep(800L);
-
-        }
-
-        String finalState = evaluateButtonState(texts);
-
-        AppLogger.warn("CdpDeepSeek." + label + " still disabled after 3 attempts (state=" + finalState + ")");
-
-        return "enabled".equals(finalState);
-
-    }
-
-
-
-    
-private String evaluateButtonState(String[] texts) {
-
-        String arr = toJsonArray(texts);
-
-        String expr =
-
-            "(function(){" +
-
-            "var texts = " + arr + ";" +
-
-            "var all = document.querySelectorAll('*');" +
-
-            "for (var i = 0; i < all.length; i++) {" +
-
-            "  var el = all[i];" +
-
-            "  var text = (el.textContent || '').trim();" +
-
-            "  var aria = (el.getAttribute('aria-label') || '').trim();" +
-
-            "  for (var j = 0; j < texts.length; j++) {" +
-
-            "    var target = texts[j];" +
-
-            "    if (text.indexOf(target) >= 0 || aria.indexOf(target) >= 0) {" +
-
-            "      var p = el;" +
-
-            "      for (var k = 0; k < 8 && p; k++) {" +
-
-            "        var role = p.getAttribute && p.getAttribute('role');" +
-
-            "        if (role === 'button' || p.tagName === 'BUTTON' || (p.getAttribute && p.getAttribute('tabindex') === '0')) {" +
-
-            "          var pressed = p.getAttribute('aria-pressed');" +
-
-            "          if (pressed === 'true') return 'enabled';" +
-
-            "          if (pressed === 'false') return 'disabled';" +
-
-            "          var cls = (p.className || '').toString();" +
-
-            "          if (/(primary|filled|active|selected)/i.test(cls)) return 'enabled';" +
-
-            "          var style = window.getComputedStyle(p);" +
-
-            "          var fg = (style && style.color) || '';" +
-
-            "          if (fg.indexOf('77, 107, 254') >= 0 || fg.indexOf('77,107,254') >= 0) return 'enabled';" +
-
-            "          return 'disabled';" +
-
-            "        }" +
-
-            "        p = p.parentElement;" +
-
-            "      }" +
-
-            "    }" +
-
-            "  }" +
-
-            "}" +
-
-            "return 'not-found';" +
-
-            "})()";
-
-        return evaluate(expr);
-
-    }
-
-
-
-    private String clickButtonByText(String[] texts) {
-
-        String arr = toJsonArray(texts);
-
-        String expr =
-
-            "(function(){" +
-
-            "var texts = " + arr + ";" +
-
-            "var all = document.querySelectorAll('*');" +
-
-            "for (var i = 0; i < all.length; i++) {" +
-
-            "  var el = all[i];" +
-
-            "  var text = (el.textContent || '').trim();" +
-
-            "  var aria = (el.getAttribute('aria-label') || '').trim();" +
-
-            "  for (var j = 0; j < texts.length; j++) {" +
-
-            "    var target = texts[j];" +
-
-            "    if (text.indexOf(target) >= 0 || aria.indexOf(target) >= 0) {" +
-
-            "      var p = el;" +
-
-            "      for (var k = 0; k < 8 && p; k++) {" +
-
-            "        var role = p.getAttribute && p.getAttribute('role');" +
-
-            "        if (role === 'button' || p.tagName === 'BUTTON' || (p.getAttribute && p.getAttribute('tabindex') === '0')) {" +
-
-            "          p.click();" +
-
-            "          return 'clicked-' + p.tagName;" +
-
-            "        }" +
-
-            "        p = p.parentElement;" +
-
-            "      }" +
-
-            "    }" +
-
-            "  }" +
-
-            "}" +
-
-            "return 'not-found';" +
-
-            "})()";
-
-        return evaluate(expr);
-
-    }
-
-
-
-    
-private static String toJsonArray(String[] texts) {
-
-        StringBuilder sb = new StringBuilder("[");
-
-        for (int i = 0; i < texts.length; i++) {
-
-            if (i > 0) sb.append(",");
-
-            sb.append("\"").append(escapeJs(texts[i])).append("\"");
-
-        }
-
-        sb.append("]");
-
-        return sb.toString();
-
-    }
-
-
-
-
-
-
-
-    
     static final String READ_LAST_RESPONSE_EXPR =
 
                 "(function(){" +
@@ -1291,164 +871,100 @@ private static String toJsonArray(String[] texts) {
 
 
     public String waitForResponse(long timeoutMs) throws TimeoutException {
-
-
-
         long deadline = System.currentTimeMillis() + timeoutMs;
-
         int preCount = lastPreSendCount;
-        final int originalPreCount = preCount;
-        boolean virtualizationOccurred = false;
-
         String preText = lastPreSendText == null ? "" : lastPreSendText;
-
-
-
         int emptyEvalCount = 0;
-
         long lastDiagMs = 0L;
-
         String last = "";
-
         int stableCount = 0;
 
-
-
         while (System.currentTimeMillis() < deadline) {
-
-
-
             String tabAlive = evaluate("String(1)");
-
             if (!"1".equals(tabAlive)) {
-
                 emptyEvalCount++;
-
                 if (emptyEvalCount >= 3) {
-
                     throw new IllegalStateException("waitForResponse: active tab is closed or unresponsive");
-
                 }
-
             } else {
-
                 emptyEvalCount = 0;
-
             }
-
-
 
             if (EmergencyStop.isStopped() || Thread.currentThread().isInterrupted()) {
-
                 throw new IllegalStateException("waitForResponse aborted by user stop or thread interrupt");
-
             }
 
+            // Quota banner short-circuit: never click Upgrade, never wait the full timeout.
+            String bannerCount = evaluate("String(document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.QUOTA_BANNER) + "\").length)");
+            int bannerN = 0;
+            try { bannerN = Integer.parseInt(bannerCount.trim()); } catch (Exception ignored) { }
+            if (bannerN > 0) {
+                AppLogger.warn("CdpDeepSeek.waitForResponse: quota banner detected (count=" + bannerN + "), short-circuiting");
+                throw new IllegalStateException("Qwen quota banner detected: " + DeepSeekSelectors.QUOTA_BANNER + " present; generation limit reached");
+            }
 
+            // Dual variants: collapse to a single answer before stabilization (step 1.4.2).
+            String dualCount = evaluate("String(document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.DUAL_MESSAGE) + "\").length)");
+            int dualN = 0;
+            try { dualN = Integer.parseInt(dualCount.trim()); } catch (Exception ignored) { }
+            if (dualN > 0) {
+                AppLogger.info("CdpDeepSeek.waitForResponse: dual message detected (count=" + dualN + "); collapsing");
+                handleDualVariants(deadline);
+            }
 
             int curCount = countAssistantMessages();
-
-
             if (curCount < preCount) {
-
-                // DOM virtualization in long chats: DeepSeek may drop old message nodes.
-
-                // This is NOT a tab reset. Update baseline and continue.
-
                 AppLogger.warn("CdpDeepSeek.waitForResponse: count dropped from " + preCount + " to " + curCount + "; treating as DOM virtualization, updating baseline");
-
                 preCount = curCount;
-                virtualizationOccurred = true;
-
-                String newPre = readLastResponse();
-
+                String newPre = readLastResponseSignal();
                 if (newPre != null && !newPre.isEmpty() && !newPre.equals(preText)) {
-
                     preText = newPre;
-
                 }
-
                 sleep(POLL_INTERVAL_MS);
-
                 continue;
-
             }
-
-
-
 
             long nowMs = System.currentTimeMillis();
-
             if (nowMs - lastDiagMs >= 5000L) {
-
                 lastDiagMs = nowMs;
-
                 try {
-
-                    String btnC = evaluate("String(document.querySelectorAll('div.ds-flex button').length)");
-
-                    AppLogger.info("CdpDeepSeek.waitForResponse diag: cur=" + curCount + " pre=" + preCount + " preLen=" + preText.length() + " streaming=" + countStreaming() + " btns=" + btnC + " lastLen=" + (last == null ? 0 : last.length()));
-
+                    String stopC = evaluate("String(document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.STOP_BUTTON) + "\").length)");
+                    AppLogger.info("CdpDeepSeek.waitForResponse diag: cur=" + curCount + " pre=" + preCount + " preLen=" + preText.length() + " stop=" + stopC + " dual=" + dualN + " banner=" + bannerN + " lastLen=" + (last == null ? 0 : last.length()));
                 } catch (Exception diagEx) {
-
                     AppLogger.warn("CdpDeepSeek.waitForResponse diag error: " + diagEx.getMessage());
-
                 }
-
             }
 
+            // Generation-in-progress = STOP_BUTTON present.
+            boolean streaming = countStreaming() > 0L;
+            if (streaming) {
+                stableCount = 0;
+                sleep(POLL_INTERVAL_MS);
+                continue;
+            }
 
-
-            String cur = readLastResponse();
-
+            // Use interim signal snapshot for stabilization (not final extraction).
+            String cur = readLastResponseSignal();
             if (cur != null && !cur.isEmpty()) {
-
-                boolean isNew = computeIsNew(cur, preText, curCount, originalPreCount, virtualizationOccurred);
-
+                boolean isNew = computeIsNew(cur, preText, curCount, preCount, false);
                 if (isNew) {
-
-                    boolean streaming = countStreaming() > 0L;
-
                     boolean complete = isResponseComplete(cur);
-
-                    boolean buttonsPresent = "true".equals(evaluate("String(document.querySelectorAll('div.ds-flex button').length > 0)"));
-
-
-
-                    if (!streaming && complete && cur.equals(last)) {
-
+                    if (complete && cur.equals(last)) {
                         stableCount++;
-
-                        int required = buttonsPresent ? STABLE_ITERATIONS_WITH_BTN : STABLE_ITERATIONS;
-
-                        if (stableCount >= required) {
-
+                        if (stableCount >= 8) {
                             return cur;
-
                         }
-
                     } else {
-
                         stableCount = 0;
-
                     }
-
                     last = cur;
-
                 }
-
             }
-
-
 
             sleep(POLL_INTERVAL_MS);
-
         }
 
-
-
-        throw new TimeoutException("response did not stabilize within " + timeoutMs + " ms [preCount=" + preCount + " cur=" + countAssistantMessages() + " streaming=" + countStreaming() + " lastLen=" + (last == null ? 0 : last.length()) + "]");
-
+        throw new TimeoutException("response did not stabilize within " + timeoutMs + " ms [preCount=" + preCount + " cur=" + countAssistantMessages() + " lastLen=" + (last == null ? 0 : last.length()) + "]");
     }
 
 
@@ -1545,6 +1061,18 @@ private static final java.util.regex.Pattern BARE_CMDLET_VERB =
 
 
 
+    /** Interim Qwen stabilization signal only; never a faithful code source. Final extraction lands in 1.5. */
+    private String readLastResponseSignal() {
+        String expr = "(function(){var slots=document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.ASSISTANT_MESSAGE) + "\");"
+                + "if(slots.length===0)return '';"
+                + "var last=slots[slots.length-1];"
+                + "var code=last.querySelector(\"" + escapeJs(DeepSeekSelectors.CODE_BLOCK) + "\");"
+                + "var text=(last.innerText||'').trim();"
+                + "return text.length===0&&code?'[code-present]':text;})()";
+        String v = evaluate(expr);
+        return v == null ? "" : v;
+    }
+
     private int countAssistantMessages() {
         String expr = "String(document.querySelectorAll(\""
                 + escapeJs(DeepSeekSelectors.ASSISTANT_MESSAGE)
@@ -1560,25 +1088,101 @@ private static final java.util.regex.Pattern BARE_CMDLET_VERB =
     public int getAssistantMessageCount() {         return countAssistantMessages();     }
 
     private long countStreaming() {
-
-        String expr = "String(document.querySelectorAll(\""
-
-                + escapeJs(DeepSeekSelectors.STREAMING_INDICATOR)
-
-                + "\").length)";
-
+        String expr = "String(document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.STOP_BUTTON) + "\").length)";
         String v = evaluate(expr);
-
         try {
-
             return Long.parseLong(v);
-
         } catch (Exception e) {
-
             return 0L;
-
         }
+    }
 
+    private void handleDualVariants(long deadline) {
+        String cardsExpr = "(function(){var ws=document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.DUAL_MESSAGE) + "\");"
+                + "if(ws.length===0)return \"no-dual\";"
+                + "var w=ws[ws.length-1];var all=w.querySelectorAll(\"[class*=smrm-card]\");var out=[];"
+                + "for(var i=0;i<all.length;i++){var c=all[i];"
+                + "if(!c.classList||!c.classList.contains(\"smrm-card\"))continue;"
+                + "var b=c.querySelector(\"" + escapeJs(DeepSeekSelectors.PREFER_BUTTON) + "\");"
+                + "var slot=c.querySelector(\"" + escapeJs(DeepSeekSelectors.ASSISTANT_MESSAGE) + "\");"
+                + "var loading=c.querySelectorAll(\"[class*=response-loading]\").length;"
+                + "var len=slot?(slot.innerText||\"\").trim().length:0;"
+                + "var dis=(b&&(b.disabled===true||b.getAttribute(\"aria-disabled\")===\"true\"))?1:0;"
+                + "out.push(loading+\"|\"+len+\"|\"+dis);}return out.join(\";\");})()";
+        String stopExpr = "(function(){var b=document.querySelector(\"" + escapeJs(DeepSeekSelectors.STOP_BUTTON) + "\");"
+                + "if(!b)return \"no-stop\";"
+                + "if(b.disabled===true||b.getAttribute(\"aria-disabled\")===\"true\")return \"disabled\";"
+                + "b.click();return \"clicked-stop\";})()";
+        int idx = -1;
+        boolean preferClicked = false;
+        long lastLog = 0L;
+        while (System.currentTimeMillis() < deadline) {
+            if (EmergencyStop.isStopped() || Thread.currentThread().isInterrupted()) {
+                throw new IllegalStateException("handleDualVariants aborted by user stop or thread interrupt");
+            }
+            String snap = evaluate(cardsExpr);
+            if (snap == null) {
+                sleep(DUAL_POLL_MS);
+                continue;
+            }
+            if ("no-dual".equals(snap)) {
+                if (countAssistantMessages() > 0) {
+                    AppLogger.info("handleDualVariants: dual collapsed, card=" + idx + " preferClicked=" + preferClicked);
+                    return;
+                }
+                sleep(DUAL_POLL_MS);
+                continue;
+            }
+            String[] cards = snap.split(";");
+            if (!preferClicked && idx < 0) {
+                for (int i = 0; i < cards.length; i++) {
+                    String[] f = cards[i].split("\\|");
+                    if (f.length < 3) continue;
+                    int loading = -1;
+                    int len = -1;
+                    try {
+                        loading = Integer.parseInt(f[0].trim());
+                        len = Integer.parseInt(f[1].trim());
+                    } catch (Exception ignored) {
+                        continue;
+                    }
+                    if (loading == 0 && len > 0) {
+                        idx = i;
+                        break;
+                    }
+                }
+                if (idx >= 0) {
+                    String stopRes = evaluate(stopExpr);
+                    AppLogger.info("handleDualVariants: first finished card=" + idx + " stop=" + stopRes + " snapshot=" + snap);
+                }
+            } else if (!preferClicked && idx < cards.length) {
+                String[] f = cards[idx].split("\\|");
+                if (f.length >= 3 && "0".equals(f[2].trim())) {
+                    String preferExpr = "(function(){var ws=document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.DUAL_MESSAGE) + "\");"
+                            + "if(ws.length===0)return \"no-dual\";"
+                            + "var w=ws[ws.length-1];var all=w.querySelectorAll(\"[class*=smrm-card]\");var k=0;"
+                            + "for(var i=0;i<all.length;i++){var c=all[i];"
+                            + "if(!c.classList||!c.classList.contains(\"smrm-card\"))continue;"
+                            + "if(k++!==" + idx + ")continue;"
+                            + "var b=c.querySelector(\"" + escapeJs(DeepSeekSelectors.PREFER_BUTTON) + "\");"
+                            + "if(!b)return \"no-prefer\";"
+                            + "if(b.disabled===true||b.getAttribute(\"aria-disabled\")===\"true\")return \"disabled\";"
+                            + "b.click();return \"clicked-prefer\";}return \"no-prefer\";})()";
+                    String res = evaluate(preferExpr);
+                    if ("clicked-prefer".equals(res)) {
+                        preferClicked = true;
+                    }
+                    AppLogger.info("handleDualVariants: prefer click card=" + idx + " result=" + res);
+                }
+            }
+            long now = System.currentTimeMillis();
+            if (now - lastLog >= 2000L) {
+                lastLog = now;
+                AppLogger.info("handleDualVariants diag: card=" + idx + " preferClicked=" + preferClicked + " snapshot=" + snap);
+            }
+            sleep(DUAL_POLL_MS);
+        }
+        throw new IllegalStateException("Qwen dual variants did not collapse before the response deadline: card=" + idx + " preferClicked=" + preferClicked);
     }
 
 
@@ -1633,107 +1237,206 @@ private static final java.util.regex.Pattern BARE_CMDLET_VERB =
     // NET-DIAG: default ON for this diagnostic session. Pass -Dfreemaf.netDiag=false to disable.
     // TODO(fix): flip default to "false" once the WAF/React no-op issue is resolved.
 
-    private void enableNetworkDiagnostics() {
-        if (activeTab == null) return;
-        if (!"true".equalsIgnoreCase(System.getProperty("freemaf.netDiag", "true"))) return;
-        if (netDiagSubscribed) return;
-        try {
-            Map<String, Object> params = new HashMap<>();
-            params.put("maxTotalBufferSize", Integer.valueOf(100000000));
-            params.put("maxResourceBufferSize", Integer.valueOf(10000000));
-            params.put("maxPostDataSize", Integer.valueOf(10000000));
-            activeTab.send("Network.enable", params);
-            AppLogger.info("NET-DIAG: Network.enable sent (large buffers)");
-        } catch (Exception e) {
-            AppLogger.warn("NET-DIAG: Network.enable failed: " + e.getMessage());
-            return;
-        }
-        try {
-            activeTab.send("Runtime.enable", new HashMap<>());
-            AppLogger.info("NET-DIAG: Runtime.enable sent");
-        } catch (Exception e) {
-            AppLogger.warn("NET-DIAG: Runtime.enable failed: " + e.getMessage());
-        }
-        try {
-            Map<String, Object> cacheParams = new HashMap<>();
-            cacheParams.put("cacheDisabled", Boolean.TRUE);
-            activeTab.send("Network.setCacheDisabled", cacheParams);
-            AppLogger.info("NET-DIAG: Network.setCacheDisabled(true)");
-        } catch (Exception e) {
-            AppLogger.warn("NET-DIAG: setCacheDisabled failed: " + e.getMessage());
-        }
-        netReqHandler = node -> {
-            try {
-                JsonNode p = node.get("params");
-                if (p == null) return;
-                JsonNode req = p.get("request");
-                if (req == null) return;
-                String url = req.path("url").asText("");
-                if (!url.contains("deepseek.com")) return;
-                String m = req.path("method").asText("?");
-                String reqId = p.path("requestId").asText("?");
-                netDiagApiRequests++;
-                AppLogger.info("NET-DIAG req: " + m + " " + url + " reqId=" + reqId);
-            } catch (Exception ignored) { }
-        };
-        netRespHandler = node -> {
-            try {
-                JsonNode p = node.get("params");
-                if (p == null) return;
-                JsonNode resp = p.get("response");
-                if (resp == null) return;
-                String url = resp.path("url").asText("");
-                if (!url.contains("deepseek.com")) return;
-                int status = resp.path("status").asInt(0);
-                String reqId = p.path("requestId").asText("?");
-                long elapsed = netDiagSendStartMs > 0 ? (System.currentTimeMillis() - netDiagSendStartMs) : -1L;
-                String mime = resp.path("mimeType").asText("");
-                AppLogger.info("NET-DIAG resp: status=" + status + " url=" + url + " reqId=" + reqId + " elapsed=" + elapsed + "ms mime=" + mime);
-                if (url.contains("/chat/completion") || url.contains("/chat/regenerate") || url.contains("/hif-") || mime.contains("event-stream") || mime.contains("websocket")) {
-                    netTrackedReqs.put(reqId, url + " [mime=" + mime + "]");
-                    AppLogger.info("NET-DIAG: tracking reqId=" + reqId + " url=" + url + " mime=" + mime);
-                }
-            } catch (Exception ignored) { }
-        };
-        netFailHandler = node -> {
-            try {
-                JsonNode p = node.get("params");
-                if (p == null) return;
-                String reqId = p.path("requestId").asText("?");
-                String errText = p.path("errorText").asText("?");
-                String blocked = p.path("blockedReason").asText("");
-                long elapsed = netDiagSendStartMs > 0 ? (System.currentTimeMillis() - netDiagSendStartMs) : -1L;
-                AppLogger.warn("NET-DIAG fail: reqId=" + reqId + " errorText=" + errText + " blockedReason=" + blocked + " elapsed=" + elapsed + "ms");
-            } catch (Exception ignored) { }
-        };
-        netDataReceivedHandler = node -> {
-            try {
-                JsonNode p = node.get("params");
-                if (p == null) return;
-                String reqId = p.path("requestId").asText("?");
-                if (!netTrackedReqs.containsKey(reqId)) return;
-                long dataLen = p.path("dataLength").asLong(0);
-                Long prev = netDataTotals.get(reqId);
-                long total = (prev == null ? 0L : prev.longValue()) + dataLen;
-                netDataTotals.put(reqId, Long.valueOf(total));
-                Integer prevCnt = netChunkCounts.get(reqId);
-                int cnt = (prevCnt == null ? 0 : prevCnt.intValue()) + 1;
-                netChunkCounts.put(reqId, Integer.valueOf(cnt));
-                if (cnt <= 8 || cnt % 20 == 0) {
-                    AppLogger.info("NET-DIAG dataReceived " + reqId + " chunk#" + cnt + "=" + dataLen + " total=" + total);
-                }
-            } catch (Exception ignored) { }
-        };
-        netLoadingFinishedHandler = node -> {
-            try {
-                JsonNode p = node.get("params");
-                if (p == null) return;
-                String reqId = p.path("requestId").asText("?");
-                if (!netTrackedReqs.containsKey(reqId)) return;
-                long encodedLen = p.path("encodedDataLength").asLong(0);
-                String trackedUrl = netTrackedReqs.get(reqId);
-                Long total = netDataTotals.get(reqId);
-                long totVal = total == null ? 0L : total.longValue();
+    private void enableNetworkDiagnostics() {
+
+        if (activeTab == null) return;
+
+        if (!"true".equalsIgnoreCase(System.getProperty("freemaf.netDiag", "true"))) return;
+
+        if (netDiagSubscribed) return;
+
+        try {
+
+            Map<String, Object> params = new HashMap<>();
+
+            params.put("maxTotalBufferSize", Integer.valueOf(100000000));
+
+            params.put("maxResourceBufferSize", Integer.valueOf(10000000));
+
+            params.put("maxPostDataSize", Integer.valueOf(10000000));
+
+            activeTab.send("Network.enable", params);
+
+            AppLogger.info("NET-DIAG: Network.enable sent (large buffers)");
+
+        } catch (Exception e) {
+
+            AppLogger.warn("NET-DIAG: Network.enable failed: " + e.getMessage());
+
+            return;
+
+        }
+
+        try {
+
+            activeTab.send("Runtime.enable", new HashMap<>());
+
+            AppLogger.info("NET-DIAG: Runtime.enable sent");
+
+        } catch (Exception e) {
+
+            AppLogger.warn("NET-DIAG: Runtime.enable failed: " + e.getMessage());
+
+        }
+
+        try {
+
+            Map<String, Object> cacheParams = new HashMap<>();
+
+            cacheParams.put("cacheDisabled", Boolean.TRUE);
+
+            activeTab.send("Network.setCacheDisabled", cacheParams);
+
+            AppLogger.info("NET-DIAG: Network.setCacheDisabled(true)");
+
+        } catch (Exception e) {
+
+            AppLogger.warn("NET-DIAG: setCacheDisabled failed: " + e.getMessage());
+
+        }
+
+        netReqHandler = node -> {
+
+            try {
+
+                JsonNode p = node.get("params");
+
+                if (p == null) return;
+
+                JsonNode req = p.get("request");
+
+                if (req == null) return;
+
+                String url = req.path("url").asText("");
+
+                if (!url.contains("qwen.ai")) return;
+                String m = req.path("method").asText("?");
+
+                String reqId = p.path("requestId").asText("?");
+
+                netDiagApiRequests++;
+
+                AppLogger.info("NET-DIAG req: " + m + " " + url + " reqId=" + reqId);
+
+            } catch (Exception ignored) { }
+
+        };
+
+        netRespHandler = node -> {
+
+            try {
+
+                JsonNode p = node.get("params");
+
+                if (p == null) return;
+
+                JsonNode resp = p.get("response");
+
+                if (resp == null) return;
+
+                String url = resp.path("url").asText("");
+
+                if (!url.contains("qwen.ai")) return;
+                int status = resp.path("status").asInt(0);
+
+                String reqId = p.path("requestId").asText("?");
+
+                long elapsed = netDiagSendStartMs > 0 ? (System.currentTimeMillis() - netDiagSendStartMs) : -1L;
+
+                String mime = resp.path("mimeType").asText("");
+
+                AppLogger.info("NET-DIAG resp: status=" + status + " url=" + url + " reqId=" + reqId + " elapsed=" + elapsed + "ms mime=" + mime);
+
+                if (url.contains("/chat/completion") || url.contains("/chat/regenerate") || mime.contains("event-stream") || mime.contains("websocket")) {
+
+                    netTrackedReqs.put(reqId, url + " [mime=" + mime + "]");
+
+                    AppLogger.info("NET-DIAG: tracking reqId=" + reqId + " url=" + url + " mime=" + mime);
+
+                }
+
+            } catch (Exception ignored) { }
+
+        };
+
+        netFailHandler = node -> {
+
+            try {
+
+                JsonNode p = node.get("params");
+
+                if (p == null) return;
+
+                String reqId = p.path("requestId").asText("?");
+
+                String errText = p.path("errorText").asText("?");
+
+                String blocked = p.path("blockedReason").asText("");
+
+                long elapsed = netDiagSendStartMs > 0 ? (System.currentTimeMillis() - netDiagSendStartMs) : -1L;
+
+                AppLogger.warn("NET-DIAG fail: reqId=" + reqId + " errorText=" + errText + " blockedReason=" + blocked + " elapsed=" + elapsed + "ms");
+
+            } catch (Exception ignored) { }
+
+        };
+
+        netDataReceivedHandler = node -> {
+
+            try {
+
+                JsonNode p = node.get("params");
+
+                if (p == null) return;
+
+                String reqId = p.path("requestId").asText("?");
+
+                if (!netTrackedReqs.containsKey(reqId)) return;
+
+                long dataLen = p.path("dataLength").asLong(0);
+
+                Long prev = netDataTotals.get(reqId);
+
+                long total = (prev == null ? 0L : prev.longValue()) + dataLen;
+
+                netDataTotals.put(reqId, Long.valueOf(total));
+
+                Integer prevCnt = netChunkCounts.get(reqId);
+
+                int cnt = (prevCnt == null ? 0 : prevCnt.intValue()) + 1;
+
+                netChunkCounts.put(reqId, Integer.valueOf(cnt));
+
+                if (cnt <= 8 || cnt % 20 == 0) {
+
+                    AppLogger.info("NET-DIAG dataReceived " + reqId + " chunk#" + cnt + "=" + dataLen + " total=" + total);
+
+                }
+
+            } catch (Exception ignored) { }
+
+        };
+
+        netLoadingFinishedHandler = node -> {
+
+            try {
+
+                JsonNode p = node.get("params");
+
+                if (p == null) return;
+
+                String reqId = p.path("requestId").asText("?");
+
+                if (!netTrackedReqs.containsKey(reqId)) return;
+
+                long encodedLen = p.path("encodedDataLength").asLong(0);
+
+                String trackedUrl = netTrackedReqs.get(reqId);
+
+                Long total = netDataTotals.get(reqId);
+
+                long totVal = total == null ? 0L : total.longValue();
+
                 AppLogger.info("NET-DIAG loadingFinished " + reqId + " url=" + trackedUrl + " encodedLen=" + encodedLen + " totalReceived=" + totVal);
         // N-103: skip getResponseBody for SSE/WS/known stream URLs.
         // Network.getResponseBody blocks until EOF; SSE streams have no EOF
@@ -1747,239 +1450,230 @@ private static final java.util.regex.Pattern BARE_CMDLET_VERB =
                 || trackedUrl.contains("/chat/regenerate"))) {
             AppLogger.info("NET-DIAG body " + reqId + " skipped (stream/ws)");
             return;
-        }
-                Map<String, Object> gb = new HashMap<>();
-                gb.put("requestId", reqId);
-                JsonNode resp = activeTab.send("Network.getResponseBody", gb);
-                if (resp != null && resp.get("error") == null) {
-                    String bodyStr = resp.path("result").path("body").asText("");
-                    String truncated = bodyStr.length() > 1500 ? bodyStr.substring(0, 1500) + "...[trunc " + bodyStr.length() + "]" : bodyStr;
-                    AppLogger.info("NET-DIAG body " + reqId + " (" + bodyStr.length() + " chars): " + truncated);
-                } else {
-                    AppLogger.warn("NET-DIAG getResponseBody " + reqId + " unavailable (error=" + (resp == null ? "null" : resp.get("error")) + ")");
-                }
-            } catch (Exception ex) {
-                AppLogger.debug("NET-DIAG loadingFinished handler: " + ex.getMessage());
-            }
-        };
-        netWsCreatedHandler = node -> {
-            try {
-                JsonNode p = node.get("params");
-                if (p == null) return;
-                String url = p.path("url").asText("?");
-                if (!url.contains("deepseek.com")) return;
-                String reqId = p.path("requestId").asText("?");
-                AppLogger.info("NET-DIAG ws created: url=" + url + " reqId=" + reqId);
-                netTrackedReqs.put(reqId, "WS:" + url);
-            } catch (Exception ignored) { }
-        };
-        netWsClosedHandler = node -> {
-            try {
-                JsonNode p = node.get("params");
-                if (p == null) return;
-                String reqId = p.path("requestId").asText("?");
-                if (!netTrackedReqs.containsKey(reqId)) return;
-                AppLogger.warn("NET-DIAG ws closed: reqId=" + reqId);
-            } catch (Exception ignored) { }
-        };
-        netWsFrameHandler = node -> {
-            try {
-                JsonNode p = node.get("params");
-                if (p == null) return;
-                String reqId = p.path("requestId").asText("?");
-                if (!netTrackedReqs.containsKey(reqId)) return;
-                Integer prev = netChunkCounts.get("ws-" + reqId);
-                int cnt = (prev == null ? 0 : prev.intValue()) + 1;
-                netChunkCounts.put("ws-" + reqId, Integer.valueOf(cnt));
-                if (cnt > 10) return;
-                String payload = p.path("response").path("payloadData").asText("");
-                String truncated = payload.length() > 300 ? payload.substring(0, 300) + "..." : payload;
-                AppLogger.info("NET-DIAG ws frame#" + cnt + " " + reqId + ": " + truncated);
-            } catch (Exception ignored) { }
-        };
-        netConsoleHandler = node -> {
-            try {
-                JsonNode p = node.get("params");
-                if (p == null) return;
-                String type = p.path("type").asText("?");
-                if (!"error".equals(type) && !"warning".equals(type)) return;
-                JsonNode args = p.path("args");
-                StringBuilder sb = new StringBuilder();
-                for (JsonNode a : args) {
-                    String v = a.path("value").asText("");
-                    if (v.isEmpty()) v = a.path("description").asText("");
-                    if (sb.length() > 0) sb.append(" | ");
-                    sb.append(v.length() > 300 ? v.substring(0, 300) + "..." : v);
-                }
+        }
+
+                Map<String, Object> gb = new HashMap<>();
+
+                gb.put("requestId", reqId);
+
+                JsonNode resp = activeTab.send("Network.getResponseBody", gb);
+
+                if (resp != null && resp.get("error") == null) {
+
+                    String bodyStr = resp.path("result").path("body").asText("");
+
+                    String truncated = bodyStr.length() > 1500 ? bodyStr.substring(0, 1500) + "...[trunc " + bodyStr.length() + "]" : bodyStr;
+
+                    AppLogger.info("NET-DIAG body " + reqId + " (" + bodyStr.length() + " chars): " + truncated);
+
+                } else {
+
+                    AppLogger.warn("NET-DIAG getResponseBody " + reqId + " unavailable (error=" + (resp == null ? "null" : resp.get("error")) + ")");
+
+                }
+
+            } catch (Exception ex) {
+
+                AppLogger.debug("NET-DIAG loadingFinished handler: " + ex.getMessage());
+
+            }
+
+        };
+
+        netWsCreatedHandler = node -> {
+
+            try {
+
+                JsonNode p = node.get("params");
+
+                if (p == null) return;
+
+                String url = p.path("url").asText("?");
+
+                if (!url.contains("qwen.ai")) return;
+                String reqId = p.path("requestId").asText("?");
+
+                AppLogger.info("NET-DIAG ws created: url=" + url + " reqId=" + reqId);
+
+                netTrackedReqs.put(reqId, "WS:" + url);
+
+            } catch (Exception ignored) { }
+
+        };
+
+        netWsClosedHandler = node -> {
+
+            try {
+
+                JsonNode p = node.get("params");
+
+                if (p == null) return;
+
+                String reqId = p.path("requestId").asText("?");
+
+                if (!netTrackedReqs.containsKey(reqId)) return;
+
+                AppLogger.warn("NET-DIAG ws closed: reqId=" + reqId);
+
+            } catch (Exception ignored) { }
+
+        };
+
+        netWsFrameHandler = node -> {
+
+            try {
+
+                JsonNode p = node.get("params");
+
+                if (p == null) return;
+
+                String reqId = p.path("requestId").asText("?");
+
+                if (!netTrackedReqs.containsKey(reqId)) return;
+
+                Integer prev = netChunkCounts.get("ws-" + reqId);
+
+                int cnt = (prev == null ? 0 : prev.intValue()) + 1;
+
+                netChunkCounts.put("ws-" + reqId, Integer.valueOf(cnt));
+
+                if (cnt > 10) return;
+
+                String payload = p.path("response").path("payloadData").asText("");
+
+                String truncated = payload.length() > 300 ? payload.substring(0, 300) + "..." : payload;
+
+                AppLogger.info("NET-DIAG ws frame#" + cnt + " " + reqId + ": " + truncated);
+
+            } catch (Exception ignored) { }
+
+        };
+
+        netConsoleHandler = node -> {
+
+            try {
+
+                JsonNode p = node.get("params");
+
+                if (p == null) return;
+
+                String type = p.path("type").asText("?");
+
+                if (!"error".equals(type) && !"warning".equals(type)) return;
+
+                JsonNode args = p.path("args");
+
+                StringBuilder sb = new StringBuilder();
+
+                for (JsonNode a : args) {
+
+                    String v = a.path("value").asText("");
+
+                    if (v.isEmpty()) v = a.path("description").asText("");
+
+                    if (sb.length() > 0) sb.append(" | ");
+
+                    sb.append(v.length() > 300 ? v.substring(0, 300) + "..." : v);
+
+                }
+
                 
-String __payload = sb.toString();
-                if (__payload.startsWith("[FMAF-HIF]")) {
-                    AppLogger.debug("NET-DIAG console." + type + " [HIF-expected]: " + __payload);
-                } else {
-                    AppLogger.warn("NET-DIAG console." + type + ": " + __payload);
-                }
-            } catch (Exception ignored) { }
-        };
-        netExceptionHandler = node -> {
-            try {
-                JsonNode p = node.get("params");
-                if (p == null) return;
-                JsonNode ex = p.path("exceptionDetails");
-                String textEx = ex.path("text").asText("");
-                String desc = ex.path("exception").path("description").asText("");
-                String truncDesc = desc.length() > 800 ? desc.substring(0, 800) + "..." : desc;
-                AppLogger.warn("NET-DIAG uncaught: " + textEx + " | " + truncDesc);
-            } catch (Exception ignored) { }
-        };
-        activeTab.on("Network.requestWillBeSent", netReqHandler);
-        activeTab.on("Network.responseReceived", netRespHandler);
-        activeTab.on("Network.loadingFailed", netFailHandler);
-        activeTab.on("Network.dataReceived", netDataReceivedHandler);
-        activeTab.on("Network.loadingFinished", netLoadingFinishedHandler);
-        activeTab.on("Network.webSocketCreated", netWsCreatedHandler);
-        activeTab.on("Network.webSocketClosed", netWsClosedHandler);
-        activeTab.on("Network.webSocketFrameReceived", netWsFrameHandler);
-        activeTab.on("Runtime.consoleAPICalled", netConsoleHandler);
-        activeTab.on("Runtime.exceptionThrown", netExceptionHandler);
-        netDiagSubscribed = true;
-        AppLogger.info("NET-DIAG: subscribed extended (Network + Runtime + WS)");
-    }
+                String __payload = sb.toString();
+                AppLogger.warn("NET-DIAG console." + type + ": " + __payload);
 
+            } catch (Exception ignored) { }
 
-    private void disableNetworkDiagnostics() {
-        if (!netDiagSubscribed) return;
-        if (activeTab != null) {
-            try { activeTab.off("Network.requestWillBeSent", netReqHandler); } catch (Exception ignored) { }
-            try { activeTab.off("Network.responseReceived", netRespHandler); } catch (Exception ignored) { }
-            try { activeTab.off("Network.loadingFailed", netFailHandler); } catch (Exception ignored) { }
-            try { activeTab.off("Network.dataReceived", netDataReceivedHandler); } catch (Exception ignored) { }
-            try { activeTab.off("Network.loadingFinished", netLoadingFinishedHandler); } catch (Exception ignored) { }
-            try { activeTab.off("Network.webSocketCreated", netWsCreatedHandler); } catch (Exception ignored) { }
-            try { activeTab.off("Network.webSocketClosed", netWsClosedHandler); } catch (Exception ignored) { }
-            try { activeTab.off("Network.webSocketFrameReceived", netWsFrameHandler); } catch (Exception ignored) { }
-            try { activeTab.off("Runtime.consoleAPICalled", netConsoleHandler); } catch (Exception ignored) { }
-            try { activeTab.off("Runtime.exceptionThrown", netExceptionHandler); } catch (Exception ignored) { }
-        }
-        netDiagSubscribed = false;
-        netTrackedReqs.clear();
-        netDataTotals.clear();
-        netChunkCounts.clear();
-        AppLogger.info("NET-DIAG: unsubscribed");
-    }
+        };
 
+        netExceptionHandler = node -> {
 
-    private static final String HIF_REWRITE_JS =
+            try {
 
-        "(function(){" +
+                JsonNode p = node.get("params");
 
-        "if(window.__fmafHifRewriteInstalled)return;" +
+                if (p == null) return;
 
-        "window.__fmafHifRewriteInstalled=true;" +
+                JsonNode ex = p.path("exceptionDetails");
 
-        "var RE=/^(https?:\\/\\/)hif-[a-z0-9]+\\.deepseek\\.com(\\/|$)/i;" +
+                String textEx = ex.path("text").asText("");
 
-        "var FB='hif-leim.deepseek.com';" +
+                String desc = ex.path("exception").path("description").asText("");
 
-        "var of=window.fetch;" +
+                String truncDesc = desc.length() > 800 ? desc.substring(0, 800) + "..." : desc;
 
-        "if(of){window.fetch=function(input,init){" +
+                AppLogger.warn("NET-DIAG uncaught: " + textEx + " | " + truncDesc);
 
-        "var url=typeof input==='string'?input:(input&&input.url)||'';" +
+            } catch (Exception ignored) { }
 
-        "var self=this;var p=of.call(self,input,init);" +
+        };
 
-        "if(RE.test(url)&&url.indexOf(FB)<0){" +
+        activeTab.on("Network.requestWillBeSent", netReqHandler);
 
-        "return p.catch(function(err){" +
+        activeTab.on("Network.responseReceived", netRespHandler);
 
-        "var nu=url.replace(RE,'$1'+FB+'$2');" +
+        activeTab.on("Network.loadingFailed", netFailHandler);
 
-        "try{console.warn('[FMAF-HIF] fetch fallback '+url+' -> '+nu);}catch(e){}" +
+        activeTab.on("Network.dataReceived", netDataReceivedHandler);
 
-        "var ni=(typeof input==='string')?nu:new Request(nu,input);" +
+        activeTab.on("Network.loadingFinished", netLoadingFinishedHandler);
 
-        "return of.call(self,ni,init);});}" +
+        activeTab.on("Network.webSocketCreated", netWsCreatedHandler);
 
-        "return p;};}" +
+        activeTab.on("Network.webSocketClosed", netWsClosedHandler);
 
-        "var OES=window.EventSource;" +
+        activeTab.on("Network.webSocketFrameReceived", netWsFrameHandler);
 
-        "if(OES){window.EventSource=function(u,c){" +
+        activeTab.on("Runtime.consoleAPICalled", netConsoleHandler);
 
-        "if(typeof u==='string'&&RE.test(u)&&u.indexOf(FB)<0){" +
+        activeTab.on("Runtime.exceptionThrown", netExceptionHandler);
 
-        "try{console.warn('[FMAF-HIF] EventSource fallback '+u);}catch(e){}" +
+        netDiagSubscribed = true;
 
-        "return new OES(u.replace(RE,'$1'+FB+'$2'),c);}" +
-
-        "return new OES(u,c);};" +
-
-        "window.EventSource.prototype=OES.prototype;" +
-
-        "window.EventSource.CONNECTING=OES.CONNECTING;" +
-
-        "window.EventSource.OPEN=OES.OPEN;" +
-
-        "window.EventSource.CLOSED=OES.CLOSED;}" +
-
-        "var XO=window.XMLHttpRequest&&XMLHttpRequest.prototype&&XMLHttpRequest.prototype.open;" +
-
-        "if(XO){XMLHttpRequest.prototype.open=function(m,u){" +
-
-        "if(typeof u==='string'&&RE.test(u)&&u.indexOf(FB)<0){" +
-
-        "try{console.warn('[FMAF-HIF] XHR fallback '+u);}catch(e){}" +
-
-        "return XO.apply(this,[m,u.replace(RE,'$1'+FB+'$2')].concat(Array.prototype.slice.call(arguments,2)));}" +
-
-        "return XO.apply(this,arguments);};}" +
-
-        "})()";
-
-
-
-    private void installHifRewrite() {
-
-        if (activeTab == null) return;
-
-        if ("false".equalsIgnoreCase(System.getProperty("freemaf.hifFix", "true"))) {
-
-            AppLogger.info("HIF-FIX: disabled by -Dfreemaf.hifFix=false");
-
-            return;
-
-        }
-
-        try {
-
-            Map<String, Object> p = new HashMap<>();
-
-            p.put("source", HIF_REWRITE_JS);
-
-            activeTab.send("Page.addScriptToEvaluateOnNewDocument", p);
-
-            AppLogger.info("HIF-FIX: interceptor registered for next navigations");
-
-        } catch (Exception e) {
-
-            AppLogger.warn("HIF-FIX: addScriptToEvaluateOnNewDocument failed: " + e.getMessage());
-
-        }
-
-        try {
-
-            evaluate(HIF_REWRITE_JS);
-
-            AppLogger.info("HIF-FIX: interceptor installed on current page");
-
-        } catch (Exception e) {
-
-            AppLogger.warn("HIF-FIX: Runtime.evaluate failed: " + e.getMessage());
-
-        }
+        AppLogger.info("NET-DIAG: subscribed extended (Network + Runtime + WS)");
 
     }
 
+
+
+    private void disableNetworkDiagnostics() {
+
+        if (!netDiagSubscribed) return;
+
+        if (activeTab != null) {
+
+            try { activeTab.off("Network.requestWillBeSent", netReqHandler); } catch (Exception ignored) { }
+
+            try { activeTab.off("Network.responseReceived", netRespHandler); } catch (Exception ignored) { }
+
+            try { activeTab.off("Network.loadingFailed", netFailHandler); } catch (Exception ignored) { }
+
+            try { activeTab.off("Network.dataReceived", netDataReceivedHandler); } catch (Exception ignored) { }
+
+            try { activeTab.off("Network.loadingFinished", netLoadingFinishedHandler); } catch (Exception ignored) { }
+
+            try { activeTab.off("Network.webSocketCreated", netWsCreatedHandler); } catch (Exception ignored) { }
+
+            try { activeTab.off("Network.webSocketClosed", netWsClosedHandler); } catch (Exception ignored) { }
+
+            try { activeTab.off("Network.webSocketFrameReceived", netWsFrameHandler); } catch (Exception ignored) { }
+
+            try { activeTab.off("Runtime.consoleAPICalled", netConsoleHandler); } catch (Exception ignored) { }
+
+            try { activeTab.off("Runtime.exceptionThrown", netExceptionHandler); } catch (Exception ignored) { }
+
+        }
+
+        netDiagSubscribed = false;
+
+        netTrackedReqs.clear();
+
+        netDataTotals.clear();
+
+        netChunkCounts.clear();
+
+        AppLogger.info("NET-DIAG: unsubscribed");
+
+    }
 
     private static void sleep(long ms) {
 
