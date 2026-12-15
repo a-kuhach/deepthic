@@ -21,12 +21,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import com.freemaf.agent.AppLogger;
 import com.freemaf.agent.EmergencyStop;
+import com.freemaf.agent.ClipboardService;
 
 
 
 /**
 
- * High-level DeepSeek facade over CdpSession / TabSession.
+ * High-level Qwen facade over CdpSession / TabSession.
 
  *
 
@@ -38,7 +39,7 @@ import com.freemaf.agent.EmergencyStop;
 
  */
 
-public final class CdpDeepSeek {
+public final class CdpQwen {
 
 
 
@@ -55,6 +56,16 @@ public final class CdpDeepSeek {
     private static final long ATTACH_VISIBLE_TIMEOUT_MS = 20000L;
     private static final long CHOOSER_TIMEOUT_MS = 3000L;
     private static final int ATTACH_CLICK_ATTEMPTS = 3;
+    // Model picker cadence and per-operation caps (step 1.6.1); every cap is at most 30 s.
+    private static final long PICKER_POLL_MS = 150L;
+    private static final int MODEL_STABLE_POLLS = 8;
+    private static final int SIDEBAR_STABLE_POLLS = 8;
+    private static final long SIDEBAR_STABLE_CAP_MS = 10000L;
+    private static final long PICKER_OPEN_CAP_MS = 5000L;
+    private static final long PICKER_DISMISS_CAP_MS = 3000L;
+    private static final long MODEL_COMMIT_CAP_MS = 3000L;
+    private static final long MODEL_STABLE_CAP_MS = 5000L;
+    private static final int MODEL_PICK_ATTEMPTS = 3;
 
 
 
@@ -67,6 +78,7 @@ public final class CdpDeepSeek {
     private TabSession activeTab;
 
     private volatile int lastPreSendCount = 0;
+    private ClipboardService clipboardService = new ClipboardService();
     private volatile String lastPreSendText = "";
 
     // NET-DIAG: opt-in Network.* event logging (activated by -Dfreemaf.netDiag=true).
@@ -91,7 +103,7 @@ public final class CdpDeepSeek {
 
 
 
-    public CdpDeepSeek(CdpSession session, LoginFallbackHandler loginHandler) {
+    public CdpQwen(CdpSession session, LoginFallbackHandler loginHandler) {
 
         if (session == null) throw new IllegalArgumentException("session must not be null");
 
@@ -103,7 +115,7 @@ public final class CdpDeepSeek {
 
 
 
-    public CdpDeepSeek(CdpSession session, LoginFallbackHandler loginHandler, CdpTabInfo existingTab) throws java.io.IOException {
+    public CdpQwen(CdpSession session, LoginFallbackHandler loginHandler, CdpTabInfo existingTab) throws java.io.IOException {
         this(session, loginHandler);
         if (existingTab == null) throw new IllegalArgumentException("existingTab is null");
         this.activeTabInfo = existingTab;
@@ -113,7 +125,7 @@ public final class CdpDeepSeek {
             Map<String, Object> focus = new HashMap<>();
             focus.put("enabled", Boolean.TRUE);
             activeTab.send("Emulation.setFocusEmulationEnabled", focus);
-            AppLogger.info("CdpDeepSeek(adopt): Emulation.setFocusEmulationEnabled(true) sent");
+            AppLogger.info("CdpQwen(adopt): Emulation.setFocusEmulationEnabled(true) sent");
         } catch (Exception e) {
             AppLogger.warn("Emulation.setFocusEmulationEnabled failed (adopt): " + e.getMessage());
         }
@@ -224,7 +236,7 @@ public final class CdpDeepSeek {
             Map<String, Object> focus = new HashMap<>();
             focus.put("enabled", Boolean.TRUE);
             activeTab.send("Emulation.setFocusEmulationEnabled", focus);
-            AppLogger.info("CdpDeepSeek.open: Emulation.setFocusEmulationEnabled(true) sent");
+            AppLogger.info("CdpQwen.open: Emulation.setFocusEmulationEnabled(true) sent");
         } catch (Exception e) {
             AppLogger.warn("Emulation.setFocusEmulationEnabled failed: " + e.getMessage());
         }
@@ -237,7 +249,7 @@ public final class CdpDeepSeek {
         // CdpBootstrap catches this and waits for a manual login in the visible window.
         sleep(2000L);
         if (!checkLoggedIn()) {
-            throw new IllegalStateException("Qwen login required: " + DeepSeekSelectors.LOGIN_MARKER + " absent after navigate to " + QWEN_URL + "; log in inside the Chrome window");
+            throw new IllegalStateException("Qwen login required: " + QwenSelectors.LOGIN_MARKER + " absent after navigate to " + QWEN_URL + "; log in inside the Chrome window");
         }
 
 
@@ -245,12 +257,12 @@ public final class CdpDeepSeek {
                 try {
             waitForInput(15_000L);
         } catch (TimeoutException te) {
-            AppLogger.warn("CdpDeepSeek.open: waitForInput 15s timeout, dumping diagnostics + retry 30s: " + te.getMessage());
+            AppLogger.warn("CdpQwen.open: waitForInput 15s timeout, dumping diagnostics + retry 30s: " + te.getMessage());
             dumpTimeoutDiagnostic();
             try {
                 waitForInput(30_000L);
             } catch (TimeoutException te2) {
-                AppLogger.warn("CdpDeepSeek.open: waitForInput retry 30s timeout: " + te2.getMessage());
+                AppLogger.warn("CdpQwen.open: waitForInput retry 30s timeout: " + te2.getMessage());
                 dumpTimeoutDiagnostic();
                 throw new IllegalStateException("input field not found after navigate (15s+30s): " + te2.getMessage(), te2);
             }
@@ -258,7 +270,7 @@ public final class CdpDeepSeek {
 
 
         String layoutHtmlClass = evaluate("String(document.documentElement.className)");
-        String layoutWmsStr = evaluate("String(document.querySelectorAll('[class*=" + DeepSeekSelectors.DESKTOP_PREFIX + "]').length)");
+        String layoutWmsStr = evaluate("String(document.querySelectorAll('[class*=" + QwenSelectors.DESKTOP_PREFIX + "]').length)");
         int layoutWms = 0;
         try { layoutWms = Integer.parseInt(layoutWmsStr.trim()); } catch (Exception ignored) { }
         boolean layoutMobile = layoutHtmlClass != null && layoutHtmlClass.toLowerCase().contains("mobile");
@@ -290,7 +302,7 @@ public final class CdpDeepSeek {
 
                 String cn = st[ci].getClassName();
 
-                if (cn.startsWith("java.") || cn.startsWith("com.freemaf.agent.cdp.CdpDeepSeek")) continue;
+                if (cn.startsWith("java.") || cn.startsWith("com.freemaf.agent.cdp.CdpQwen")) continue;
 
                 callerTrace = cn + "." + st[ci].getMethodName() + ":" + st[ci].getLineNumber();
 
@@ -300,13 +312,13 @@ public final class CdpDeepSeek {
 
         } catch (Throwable ignored) { }
 
-        AppLogger.info("CdpDeepSeek.open: initial count=" + landedCount + "; forcing fresh chat via clickNewChat() [caller=" + callerTrace + "]");
+        AppLogger.info("CdpQwen.open: initial count=" + landedCount + "; forcing fresh chat via clickNewChat() [caller=" + callerTrace + "]");
 
         String clickResult = clickNewChatWithRetry();
-        AppLogger.info("CdpDeepSeek.open: clickNewChat result = " + clickResult);
+        AppLogger.info("CdpQwen.open: clickNewChat result = " + clickResult);
         if ("NOT_FOUND".equals(clickResult)) {
-            AppLogger.warn("CdpDeepSeek.open: clickNewChat NOT_FOUND after retries; failing fast");
-            throw new IllegalStateException("CdpDeepSeek.open: clickNewChat NOT_FOUND");
+            AppLogger.warn("CdpQwen.open: clickNewChat NOT_FOUND after retries; failing fast");
+            throw new IllegalStateException("CdpQwen.open: clickNewChat NOT_FOUND");
         }
         sleep(2000L);
         
@@ -314,9 +326,9 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
 
         String postUrl = evaluate("String(location.href)");
         int postCount = countAnyMessages();
-        AppLogger.info("CdpDeepSeek.open: post-click URL=" + postUrl + " count=" + postCount);
+        AppLogger.info("CdpQwen.open: post-click URL=" + postUrl + " count=" + postCount);
         if (countAssistantMessages() > 0) {
-            throw new IllegalStateException("CdpDeepSeek.open: fresh chat required, assistant answers present after the fresh-chat control");
+            throw new IllegalStateException("CdpQwen.open: fresh chat required, assistant answers present after the fresh-chat control");
         }
 
 
@@ -330,19 +342,19 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
             String title = evaluate("String(document.title)");
             String outerLen = evaluate("String(document.documentElement.outerHTML.length)");
             String innerLen = evaluate("String((document.body && document.body.innerText || '').length)");
-            String inputCount = evaluate("String(document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.INPUT) + "\").length)");
-            String answerCount = evaluate("String(document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.ASSISTANT_MESSAGE) + "\").length)");
-            String loginCount = evaluate("String(document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.LOGIN_MARKER) + "\").length)");
-            String desktopCount = evaluate("String(document.querySelectorAll('[class*=" + DeepSeekSelectors.DESKTOP_PREFIX + "]').length)");
-            String mobileCount = evaluate("String(document.querySelectorAll('[class*=" + DeepSeekSelectors.MOBILE_PREFIX + "]').length)");
+            String inputCount = evaluate("String(document.querySelectorAll(\"" + escapeJs(QwenSelectors.INPUT) + "\").length)");
+            String answerCount = evaluate("String(document.querySelectorAll(\"" + escapeJs(QwenSelectors.ASSISTANT_MESSAGE) + "\").length)");
+            String loginCount = evaluate("String(document.querySelectorAll(\"" + escapeJs(QwenSelectors.LOGIN_MARKER) + "\").length)");
+            String desktopCount = evaluate("String(document.querySelectorAll('[class*=" + QwenSelectors.DESKTOP_PREFIX + "]').length)");
+            String mobileCount = evaluate("String(document.querySelectorAll('[class*=" + QwenSelectors.MOBILE_PREFIX + "]').length)");
             String bodySnip = evaluate("String(((document.body && document.body.innerText) || '').substring(0, 200))");
-            AppLogger.warn("CdpDeepSeek TIMEOUT-DIAG: href=" + href + " title=" + title
+            AppLogger.warn("CdpQwen TIMEOUT-DIAG: href=" + href + " title=" + title
                 + " outerLen=" + outerLen + " innerLen=" + innerLen
                 + " input=" + inputCount + " answers=" + answerCount + " login=" + loginCount
                 + " desktop=" + desktopCount + " mobile=" + mobileCount
                 + " bodySnippet=[" + bodySnip + "]");
         } catch (Exception e) {
-            AppLogger.warn("CdpDeepSeek TIMEOUT-DIAG failed: " + e.getMessage());
+            AppLogger.warn("CdpQwen TIMEOUT-DIAG failed: " + e.getMessage());
         }
     }
 
@@ -350,7 +362,7 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
 
         String expr = "String(document.querySelectorAll(\""
 
-                + escapeJs(DeepSeekSelectors.ANY_MESSAGE_OR_CODE)
+                + escapeJs(QwenSelectors.ANY_MESSAGE_OR_CODE)
 
                 + "\").length)";
 
@@ -382,7 +394,7 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
             try {
                 navigate(QWEN_URL);
             } catch (Exception e) {
-                AppLogger.warn("CdpDeepSeek.clickNewChat: root navigate failed: " + e.getMessage());
+                AppLogger.warn("CdpQwen.clickNewChat: root navigate failed: " + e.getMessage());
             }
             return "NOT_FOUND";
         }
@@ -393,7 +405,7 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
                 + "it.click();return 'clicked';})()";
         String clicked = evaluate(expr);
         if (!"clicked".equals(clicked)) {
-            AppLogger.info("CdpDeepSeek.clickNewChat: sidebar fresh-chat control not found");
+            AppLogger.info("CdpQwen.clickNewChat: sidebar fresh-chat control not found");
             return "NOT_FOUND";
         }
         return "fresh".equals(freshChatState()) ? "clicked-sidebar-fresh" : "NOT_FOUND";
@@ -401,8 +413,8 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
 
     /** Fresh chat = composer present and zero assistant answers. */
     private String freshChatState() {
-        String expr = "(function(){var i=document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.INPUT) + "\").length;"
-                + "var a=document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.ASSISTANT_MESSAGE) + "\").length;"
+        String expr = "(function(){var i=document.querySelectorAll(\"" + escapeJs(QwenSelectors.INPUT) + "\").length;"
+                + "var a=document.querySelectorAll(\"" + escapeJs(QwenSelectors.ASSISTANT_MESSAGE) + "\").length;"
                 + "return (i>0&&a===0)?'fresh':'not-fresh';})()";
         return evaluate(expr);
     }
@@ -420,14 +432,14 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
         for (int attempt = 1; attempt <= 4; attempt++) {
             lastResult = clickNewChat();
             if (!"NOT_FOUND".equals(lastResult)) {
-                AppLogger.info("CdpDeepSeek.clickNewChatWithRetry: succeeded on attempt " + attempt + " result=" + lastResult);
+                AppLogger.info("CdpQwen.clickNewChatWithRetry: succeeded on attempt " + attempt + " result=" + lastResult);
                 return lastResult;
             }
             if (attempt < 4) {
-                AppLogger.info("CdpDeepSeek.clickNewChatWithRetry: attempt " + attempt + " NOT_FOUND, retrying in 500ms");
+                AppLogger.info("CdpQwen.clickNewChatWithRetry: attempt " + attempt + " NOT_FOUND, retrying in 500ms");
                 sleep(500L);
                 if (Thread.currentThread().isInterrupted()) {
-                    throw new IllegalStateException("CdpDeepSeek.clickNewChatWithRetry: interrupted");
+                    throw new IllegalStateException("CdpQwen.clickNewChatWithRetry: interrupted");
                 }
             }
         }
@@ -449,7 +461,7 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
 
     public boolean checkLoggedIn() {
         try {
-            String has = evaluate("String(!!document.querySelector(\"" + escapeJs(DeepSeekSelectors.LOGIN_MARKER) + "\"))");
+            String has = evaluate("String(!!document.querySelector(\"" + escapeJs(QwenSelectors.LOGIN_MARKER) + "\"))");
             return "true".equals(has);
         } catch (Exception e) {
             return false;
@@ -459,7 +471,7 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
     /** Account nickname for the profile pool key; empty when absent. Plan badge and avatar are never identity. */
     public String readNickname() {
         try {
-            String v = evaluate("String(((document.querySelector(\"" + escapeJs(DeepSeekSelectors.NICKNAME) + "\") || {}).textContent) || '')");
+            String v = evaluate("String(((document.querySelector(\"" + escapeJs(QwenSelectors.NICKNAME) + "\") || {}).textContent) || '')");
             return v == null ? "" : v.trim();
         } catch (Exception e) {
             return "";
@@ -490,14 +502,14 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
         long deadline = start + timeoutMs;
         long midLog = start + 5_000L;
         boolean midLogged = false;
-        String expr = "String(!!document.querySelector(\"" + escapeJs(DeepSeekSelectors.INPUT) + "\"))";
+        String expr = "String(!!document.querySelector(\"" + escapeJs(QwenSelectors.INPUT) + "\"))";
         while (System.currentTimeMillis() < deadline) {
             if ("true".equals(evaluate(expr))) return;
             long now = System.currentTimeMillis();
             if (!midLogged && now >= midLog) {
                 String url = evaluate("String(location.href)");
-                String hasAnswer = evaluate("String(!!document.querySelector(\"" + escapeJs(DeepSeekSelectors.ASSISTANT_MESSAGE) + "\"))");
-                AppLogger.info("CdpDeepSeek.waitForInput: still waiting at 5s, url=" + url + ", hasAnswer=" + hasAnswer);
+                String hasAnswer = evaluate("String(!!document.querySelector(\"" + escapeJs(QwenSelectors.ASSISTANT_MESSAGE) + "\"))");
+                AppLogger.info("CdpQwen.waitForInput: still waiting at 5s, url=" + url + ", hasAnswer=" + hasAnswer);
                 midLogged = true;
             }
             sleep(POLL_INTERVAL_MS);
@@ -505,10 +517,10 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
         String url = evaluate("String(location.href)");
         String title = evaluate("String(document.title)");
         String rs = evaluate("String(document.readyState || 'unknown')");
-        String hasAnswer = evaluate("String(!!document.querySelector(\"" + escapeJs(DeepSeekSelectors.ASSISTANT_MESSAGE) + "\"))");
+        String hasAnswer = evaluate("String(!!document.querySelector(\"" + escapeJs(QwenSelectors.ASSISTANT_MESSAGE) + "\"))");
         String bodyLen = evaluate("String((document.body && document.body.innerText || '').length)");
         String diag = "url=" + url + " title=" + title + " readyState=" + rs + " hasAnswer=" + hasAnswer + " bodyLen=" + bodyLen;
-        AppLogger.warn("CdpDeepSeek.waitForInput TIMEOUT after " + timeoutMs + "ms: " + diag);
+        AppLogger.warn("CdpQwen.waitForInput TIMEOUT after " + timeoutMs + "ms: " + diag);
         throw new TimeoutException("input not found within " + timeoutMs + " ms [" + diag + "]");
     }
 
@@ -556,7 +568,7 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
 
     public void sendMessage(String text) {
         if (text == null || text.isBlank()) {
-            throw new IllegalArgumentException("CdpDeepSeek.sendMessage: prompt is null or blank");
+            throw new IllegalArgumentException("CdpQwen.sendMessage: prompt is null or blank");
         }
         lastPreSendCount = countAssistantMessages();
         final boolean __netDiag = "true".equalsIgnoreCase(System.getProperty("freemaf.netDiag", "true"));
@@ -570,11 +582,11 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
 
         String preHref = evaluate("String(location.href)");
 
-        String preHasInput = evaluate("String(!!document.querySelector(\"" + escapeJs(DeepSeekSelectors.INPUT) + "\"))");
+        String preHasInput = evaluate("String(!!document.querySelector(\"" + escapeJs(QwenSelectors.INPUT) + "\"))");
 
-        AppLogger.info("CdpDeepSeek.sendMessage: preState href=" + preHref + " hasInput=" + preHasInput);
+        AppLogger.info("CdpQwen.sendMessage: preState href=" + preHref + " hasInput=" + preHasInput);
 
-        String focusExpr = "(function(){var el=document.querySelector(\"" + escapeJs(DeepSeekSelectors.INPUT) + "\");if(el)el.focus();return '';})()";
+        String focusExpr = "(function(){var el=document.querySelector(\"" + escapeJs(QwenSelectors.INPUT) + "\");if(el)el.focus();return '';})()";
 
         evaluate(focusExpr);
 
@@ -585,7 +597,7 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
 final int SAFE_CAP = 20000;
 
 
-        String maxLenStr = evaluate("String(((document.querySelector('" + escapeJsSingleQuoted(DeepSeekSelectors.INPUT) + "') || {}).maxLength) || 0)");
+        String maxLenStr = evaluate("String(((document.querySelector('" + escapeJsSingleQuoted(QwenSelectors.INPUT) + "') || {}).maxLength) || 0)");
 
 
         int maxLen = 0;
@@ -594,7 +606,7 @@ final int SAFE_CAP = 20000;
         try { maxLen = Integer.parseInt(maxLenStr.trim()); } catch (Exception ignored) { maxLen = 0; }
 
 
-        // textarea.maxLength is usually unset (0/-1) on DeepSeek; React's internal
+        // textarea.maxLength is usually unset (0/-1) on Qwen; React's internal
 
 
         // character counter enforces the real limit by disabling the Send button.
@@ -624,7 +636,7 @@ final int SAFE_CAP = 20000;
             textForSend = text.substring(0, effectiveCap);
 
 
-            AppLogger.warn("CdpDeepSeek.sendMessage: text truncated to cap=" + effectiveCap
+            AppLogger.warn("CdpQwen.sendMessage: text truncated to cap=" + effectiveCap
 
 
                     + " (maxLength=" + maxLen + ", original=" + origLen
@@ -636,18 +648,18 @@ final int SAFE_CAP = 20000;
         }
         String safe = escapeJsSingleQuoted(textForSend);
 
-        String setterScript = "(function(){var el=document.querySelector('" + escapeJsSingleQuoted(DeepSeekSelectors.INPUT) + "');if(!el)return 'no-input';try{var ns=Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set;ns.call(el,'" + safe + "');el.dispatchEvent(new Event('input',{bubbles:true}));return 'setter-'+el.value.length;}catch(e){return 'err-'+e.message;}})()";
+        String setterScript = "(function(){var el=document.querySelector('" + escapeJsSingleQuoted(QwenSelectors.INPUT) + "');if(!el)return 'no-input';try{var ns=Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set;ns.call(el,'" + safe + "');el.dispatchEvent(new Event('input',{bubbles:true}));return 'setter-'+el.value.length;}catch(e){return 'err-'+e.message;}})()";
 
         String insertResult = evaluate(setterScript);
 
-        AppLogger.info("CdpDeepSeek.sendMessage: insertResult=" + insertResult + " textLen=" + textForSend.length() + " originalTextLen=" + text.length() + " maxLength=" + maxLen);
+        AppLogger.info("CdpQwen.sendMessage: insertResult=" + insertResult + " textLen=" + textForSend.length() + " originalTextLen=" + text.length() + " maxLength=" + maxLen);
 
-        String afterInsertText = evaluate("String(((document.querySelector(\"" + escapeJs(DeepSeekSelectors.INPUT) + "\") || {}).value) || '')");
+        String afterInsertText = evaluate("String(((document.querySelector(\"" + escapeJs(QwenSelectors.INPUT) + "\") || {}).value) || '')");
 
         
 int afterInsertLen = afterInsertText.length();
 
-        AppLogger.info("CdpDeepSeek.sendMessage: afterInsertLen=" + afterInsertLen);
+        AppLogger.info("CdpQwen.sendMessage: afterInsertLen=" + afterInsertLen);
 
         if (afterInsertLen == 0) {
 
@@ -657,7 +669,7 @@ int afterInsertLen = afterInsertText.length();
 
         if (afterInsertLen < textForSend.length()) {
 
-            AppLogger.warn("CdpDeepSeek.sendMessage: React truncated text after insert; expected=" + textForSend.length() + " actual=" + afterInsertLen);
+            AppLogger.warn("CdpQwen.sendMessage: React truncated text after insert; expected=" + textForSend.length() + " actual=" + afterInsertLen);
 
         }
 
@@ -666,8 +678,8 @@ int afterInsertLen = afterInsertText.length();
         if (!"1".equals(tabAlive)) {
             throw new IllegalStateException("sendMessage: active tab is closed or unresponsive");
         }
-        String clickSendExpr = "(function(){var b=document.querySelector(\"" + escapeJs(DeepSeekSelectors.SEND_BUTTON) + "\");if(!b)return 'no-button';var cls=(b.className||'').toString();if(b.disabled||b.getAttribute('aria-disabled')==='true'||/disabled/.test(cls))return 'disabled';b.click();return 'clicked';})()";
-        String refireInputExpr = "(function(){var el=document.querySelector(\"" + escapeJs(DeepSeekSelectors.INPUT) + "\");if(!el)return 'no-input';el.dispatchEvent(new Event('input',{bubbles:true}));return 'input-refired';})()";
+        String clickSendExpr = "(function(){var b=document.querySelector(\"" + escapeJs(QwenSelectors.SEND_BUTTON) + "\");if(!b)return 'no-button';var cls=(b.className||'').toString();if(b.disabled||b.getAttribute('aria-disabled')==='true'||/disabled/.test(cls))return 'disabled';b.click();return 'clicked';})()";
+        String refireInputExpr = "(function(){var el=document.querySelector(\"" + escapeJs(QwenSelectors.INPUT) + "\");if(!el)return 'no-input';el.dispatchEvent(new Event('input',{bubbles:true}));return 'input-refired';})()";
         boolean sent = false;
         String lastSendState = "not-attempted";
         for (int attempt = 1; attempt <= 3 && !sent; attempt++) {
@@ -675,14 +687,14 @@ int afterInsertLen = afterInsertText.length();
             sleep(200L);
             String sendState = evaluate(clickSendExpr);
             lastSendState = sendState;
-            AppLogger.info("CdpDeepSeek.sendMessage: sendResult=" + sendState + " (attempt " + attempt + ")");
+            AppLogger.info("CdpQwen.sendMessage: sendResult=" + sendState + " (attempt " + attempt + ")");
             if ("clicked".equals(sendState)) {
                 sleep(500L);
-                String checkText = evaluate("String(((document.querySelector(\"" + escapeJs(DeepSeekSelectors.INPUT) + "\") || {}).value) || '')");
+                String checkText = evaluate("String(((document.querySelector(\"" + escapeJs(QwenSelectors.INPUT) + "\") || {}).value) || '')");
                 if (checkText.isEmpty()) {
                     sent = true;
                 } else {
-                    AppLogger.warn("CdpDeepSeek.sendMessage: textarea still has " + checkText.length() + " chars after send click (attempt " + attempt + "), retrying");
+                    AppLogger.warn("CdpQwen.sendMessage: textarea still has " + checkText.length() + " chars after send click (attempt " + attempt + "), retrying");
                 }
             } else {
                 evaluate(refireInputExpr);
@@ -690,8 +702,8 @@ int afterInsertLen = afterInsertText.length();
             }
         }
         if (!sent) {
-            String finalText = evaluate("String(((document.querySelector(\"" + escapeJs(DeepSeekSelectors.INPUT) + "\") || {}).value) || '')");
-            String domMaxLen = evaluate("String(((document.querySelector('" + escapeJsSingleQuoted(DeepSeekSelectors.INPUT) + "') || {}).maxLength) || 0)");
+            String finalText = evaluate("String(((document.querySelector(\"" + escapeJs(QwenSelectors.INPUT) + "\") || {}).value) || '')");
+            String domMaxLen = evaluate("String(((document.querySelector('" + escapeJsSingleQuoted(QwenSelectors.INPUT) + "') || {}).maxLength) || 0)");
             try { dumpTimeoutDiagnostic(); } catch (Exception diagEx) { AppLogger.warn("dumpTimeoutDiagnostic failed: " + diagEx.getMessage()); }
             throw new IllegalStateException("sendMessage failed: textarea still contains " + finalText.length()
                     + " chars after 3 send-button attempts; lastState=" + lastSendState + "; maxLength=" + domMaxLen
@@ -700,9 +712,9 @@ int afterInsertLen = afterInsertText.length();
 
         sleep(500L);
 
-        String postText = evaluate("String(((document.querySelector(\"" + escapeJs(DeepSeekSelectors.INPUT) + "\") || {}).value) || '')");
+        String postText = evaluate("String(((document.querySelector(\"" + escapeJs(QwenSelectors.INPUT) + "\") || {}).value) || '')");
 
-        AppLogger.info("CdpDeepSeek.sendMessage: postTextareaLen=" + postText.length());
+        AppLogger.info("CdpQwen.sendMessage: postTextareaLen=" + postText.length());
 
         if (__netDiag) {
             long __waited = System.currentTimeMillis() - netDiagSendStartMs;
@@ -725,15 +737,244 @@ int afterInsertLen = afterInsertText.length();
      * Language-agnostic structural identification, live-verified on the TEST profile:
      * the action-bar button carries the class token suffix -regenerate
      * (qwen-chat-package-comp-new-action-control-container-regenerate) and an svg use
-     * referencing #qwpcicon-refresh. No localized aria-label, no DeepSeek SVG path,
+     * referencing #qwpcicon-refresh. No localized aria-label, no legacy SVG path,
      * no Read-aloud bar fallback. Polls up to 10 s; returns true only when a click was issued.
      */
+    /**
+     * Displayed model name (step 1.6.1). The model is per-chat state: a root navigation restores
+     * the account default, so the caller re-selects after any page load or chat switch.
+     */
+    public String readCurrentModel() {
+        String v = evaluate(triggerScanExpr());
+        return v == null ? "" : v.trim();
+    }
+
+    /** Trigger-candidate scan seam: first candidate with non-empty text and non-zero width. */
+    static String triggerScanExpr() {
+        return "(function(){var t=document.querySelectorAll(\"" + escapeJs(QwenSelectors.MODEL_TRIGGER) + "\");"
+                + "for(var i=0;i<t.length;i++){var e=t[i];"
+                + "var s=(e.innerText||e.textContent||\"\").trim();"
+                + "var r=e.getBoundingClientRect();"
+                + "if(s.length>0&&r.width>0)return s;}"
+                + "return \"\";})()";
+    }
+
+    /** Stability decision seam: N consecutive matching polls, never a single instant read. */
+    static boolean modelStable(int consecutive, int required) {
+        return required > 0 && consecutive >= required;
+    }
+
+    /**
+     * Selects the requested model. Waits for sidebar hydration first (1.4.1 iter9 race), then
+     * picks with trusted CDP mouse events and requires a stable trigger. Re-picks up to 3 times.
+     */
+    public boolean ensureModel(String name) {
+        if (name == null || name.trim().isEmpty()) throw new IllegalArgumentException("model name must not be blank");
+        String target = name.trim();
+        if (target.equals(readCurrentModel())) return true;
+        if (!waitSidebarStable()) {
+            AppLogger.warn("ensureModel: sidebar hydration did not stabilize; aborting model gate");
+            return false;
+        }
+        for (int attempt = 1; attempt <= MODEL_PICK_ATTEMPTS; attempt++) {
+            if (pickModelOnce(target)) {
+                AppLogger.info("ensureModel: " + target + " settled on attempt " + attempt);
+                return true;
+            }
+            AppLogger.warn("ensureModel: attempt " + attempt + " reset or never committed; re-picking " + target);
+        }
+        AppLogger.warn("ensureModel: model gate failed for " + target);
+        return false;
+    }
+
+    private boolean pickModelOnce(String target) {
+        String triggerRect = waitStableRect(triggerRectExpr(), PICKER_OPEN_CAP_MS);
+        if (triggerRect.isEmpty()) {
+            AppLogger.warn("ensureModel: model trigger not found");
+            return false;
+        }
+        if (!trustedClickAt(triggerRect)) return false;
+        if (!waitOptions(true, PICKER_OPEN_CAP_MS)) {
+            AppLogger.warn("ensureModel: picker did not open");
+            return false;
+        }
+        String optionRect = waitStableRect(optionRectExpr(target), PICKER_OPEN_CAP_MS);
+        if (optionRect.isEmpty()) {
+            AppLogger.warn("ensureModel: option not present: " + target);
+            dismissPicker();
+            return false;
+        }
+        if (!trustedClickAt(optionRect)) {
+            dismissPicker();
+            return false;
+        }
+        AppLogger.info("ensureModel: selectedOption after click = " + readSelectedOption());
+        dismissPicker();
+        if (!waitModelCommitted(target)) return false;
+        return waitModelSettled(target);
+    }
+
+    private String triggerRectExpr() {
+        return "(function(){var t=document.querySelectorAll(\"" + escapeJs(QwenSelectors.MODEL_TRIGGER) + "\");"
+                + "for(var i=0;i<t.length;i++){var e=t[i];"
+                + "var s=(e.innerText||e.textContent||\"\").trim();"
+                + "var r=e.getBoundingClientRect();"
+                + "if(s.length===0||r.width===0||r.height===0)continue;"
+                + "return JSON.stringify({x:r.left+r.width/2,y:r.top+r.height/2});}"
+                + "return \"\";})()";
+    }
+
+    private String optionRectExpr(String target) {
+        return "(function(){var o=document.querySelectorAll(\"" + escapeJs(QwenSelectors.MODEL_OPTION) + "\");"
+                + "for(var i=0;i<o.length;i++){"
+                + "var n=o[i].querySelector(\"." + escapeJs(QwenSelectors.MODEL_OPTION_NAME) + "\");"
+                + "if(!n)continue;"
+                + "var s=(n.innerText||n.textContent||\"\").trim();"
+                + "if(s!==\"" + escapeJs(target) + "\")continue;"
+                + "var r=n.getBoundingClientRect();"
+                + "if(r.width===0||r.height===0)continue;"
+                + "return JSON.stringify({x:r.left+r.width/2,y:r.top+r.height/2});}"
+                + "return \"\";})()";
+    }
+
+    private String composerRectExpr() {
+        return "(function(){var e=document.querySelector(\"" + escapeJs(QwenSelectors.INPUT) + "\");"
+                + "if(!e)return \"\";var r=e.getBoundingClientRect();"
+                + "if(r.width===0||r.height===0)return \"\";"
+                + "return JSON.stringify({x:r.left+r.width/2,y:r.top+r.height/2});})()";
+    }
+
+    private String sidebarStateExpr() {
+        return "(function(){var a=document.querySelectorAll(\"" + escapeJs(QwenSelectors.SIDEBAR_ITEM) + "\").length;"
+                + "var b=document.querySelectorAll(\"" + escapeJs(QwenSelectors.HISTORY_LINK) + "\").length;"
+                + "return a+\"|\"+b;})()";
+    }
+
+    private String readSelectedOption() {
+        String expr = "(function(){var o=document.querySelectorAll(\"" + escapeJs(QwenSelectors.MODEL_OPTION) + "\");"
+                + "for(var i=0;i<o.length;i++){var e=o[i];"
+                + "var cls=(typeof e.className===\"string\"?e.className:\"\");"
+                + "if(cls.indexOf(\"" + escapeJs(QwenSelectors.MODEL_SELECTED_TOKEN) + "\")===-1"
+                + "&&e.getAttribute(\"aria-selected\")!==\"true\")continue;"
+                + "var n=e.querySelector(\"." + escapeJs(QwenSelectors.MODEL_OPTION_NAME) + "\");"
+                + "if(n)return (n.innerText||n.textContent||\"\").trim();}"
+                + "return \"\";})()";
+        String v = evaluate(expr);
+        return v == null ? "" : v;
+    }
+
+    private boolean waitSidebarStable() {
+        long deadline = System.currentTimeMillis() + SIDEBAR_STABLE_CAP_MS;
+        String expr = sidebarStateExpr();
+        String prev = null;
+        int same = 0;
+        while (System.currentTimeMillis() < deadline) {
+            String cur = evaluate(expr);
+            if (cur == null || cur.isEmpty()) {
+                same = 0;
+                prev = null;
+            } else {
+                if (cur.equals(prev)) { same++; } else { same = 1; }
+                prev = cur;
+                if (modelStable(same, SIDEBAR_STABLE_POLLS)) return true;
+            }
+            sleep(PICKER_POLL_MS);
+        }
+        return false;
+    }
+
+    private String waitStableRect(String expr, long capMs) {
+        long deadline = System.currentTimeMillis() + capMs;
+        String prev = null;
+        while (System.currentTimeMillis() < deadline) {
+            String cur = evaluate(expr);
+            if (cur != null && !cur.isEmpty() && cur.equals(prev)) return cur;
+            prev = cur;
+            sleep(PICKER_POLL_MS);
+        }
+        return "";
+    }
+
+    private boolean waitOptions(boolean present, long capMs) {
+        long deadline = System.currentTimeMillis() + capMs;
+        String expr = "String(document.querySelectorAll(\"" + escapeJs(QwenSelectors.MODEL_OPTION) + "\").length)";
+        while (System.currentTimeMillis() < deadline) {
+            int n = 0;
+            try { n = Integer.parseInt(evaluate(expr).trim()); } catch (Exception ignored) { }
+            if (present && n > 0) return true;
+            if (!present && n == 0) return true;
+            sleep(PICKER_POLL_MS);
+        }
+        return false;
+    }
+
+    private boolean waitModelCommitted(String target) {
+        long deadline = System.currentTimeMillis() + MODEL_COMMIT_CAP_MS;
+        while (System.currentTimeMillis() < deadline) {
+            if (target.equals(readCurrentModel())) return true;
+            sleep(PICKER_POLL_MS);
+        }
+        return false;
+    }
+
+    private boolean waitModelSettled(String target) {
+        long deadline = System.currentTimeMillis() + MODEL_STABLE_CAP_MS;
+        int same = 0;
+        while (System.currentTimeMillis() < deadline) {
+            if (target.equals(readCurrentModel())) { same++; } else { same = 0; }
+            if (modelStable(same, MODEL_STABLE_POLLS)) return true;
+            sleep(PICKER_POLL_MS);
+        }
+        return false;
+    }
+
+    /** Dismiss is a trusted composer click plus a zero-option state wait; the cancel key reverts. */
+    private void dismissPicker() {
+        String rect = evaluate(composerRectExpr());
+        if (rect != null && !rect.isEmpty()) trustedClickAt(rect);
+        if (!waitOptions(false, PICKER_DISMISS_CAP_MS)) {
+            AppLogger.warn("ensureModel: picker overlay still present after composer dismiss");
+        }
+    }
+
+    private boolean trustedClickAt(String rectJson) {
+        if (activeTab == null) return false;
+        try {
+            JsonNode r = MAPPER.readTree(rectJson);
+            double cx = r.path("x").asDouble();
+            double cy = r.path("y").asDouble();
+            Map<String, Object> moved = new HashMap<>();
+            moved.put("type", "mouseMoved");
+            moved.put("x", cx);
+            moved.put("y", cy);
+            activeTab.send("Input.dispatchMouseEvent", moved);
+            Map<String, Object> press = new HashMap<>();
+            press.put("type", "mousePressed");
+            press.put("x", cx);
+            press.put("y", cy);
+            press.put("button", "left");
+            press.put("clickCount", 1);
+            activeTab.send("Input.dispatchMouseEvent", press);
+            Map<String, Object> release = new HashMap<>();
+            release.put("type", "mouseReleased");
+            release.put("x", cx);
+            release.put("y", cy);
+            release.put("button", "left");
+            release.put("clickCount", 1);
+            activeTab.send("Input.dispatchMouseEvent", release);
+            return true;
+        } catch (Exception e) {
+            AppLogger.warn("ensureModel: trusted click dispatch failed: " + e.getMessage());
+            return false;
+        }
+    }
+
     public boolean clickRegenerate() {
         long deadline = System.currentTimeMillis() + 10000L;
         long lastLog = 0L;
         while (System.currentTimeMillis() < deadline) {
             String expr = "(function(){var slots=document.querySelectorAll(\""
-                    + escapeJs(DeepSeekSelectors.ASSISTANT_MESSAGE) + "\");"
+                    + escapeJs(QwenSelectors.ASSISTANT_MESSAGE) + "\");"
                     + "if(slots.length===0)return \"not-found\";"
                     + "var last=slots[slots.length-1];"
                     + "var btns=last.querySelectorAll(\"button\");"
@@ -763,112 +1004,146 @@ int afterInsertLen = afterInsertText.length();
         return false;
     }
 
-    static final String READ_LAST_RESPONSE_EXPR =
-
-                "(function(){" +
-
-                "var msgs = document.querySelectorAll(\"div.ds-markdown, [data-message-author-role='assistant'], [class~='ds-markdown'], [data-chat-flow-kind='assistant-step']\");" +
-
-                "if (msgs.length === 0) return JSON.stringify({t:'',p:'',r:false});" +
-
-                "var m = msgs[msgs.length - 1];" +
-
-                "if (m.closest('[class*=\"ds-think-content\"]')) return JSON.stringify({t:'',p:'',r:true});" +
-
-                "var pre = m.querySelector('.md-code-block pre') || m.querySelector('pre');" +
-
-                "var text = (m.innerText || '').trim();" +
-
-                "var preText = pre ? (pre.innerText || '') : '';" +
-
-                "return JSON.stringify({t:text,p:preText,r:false});" +
-
-                "})()";
-
-
-
-    public String readLastResponse() {
-
-        String raw = evaluate(READ_LAST_RESPONSE_EXPR);
-
-        if (raw == null || raw.isEmpty()) return "";
-
-        try {
-
-            JsonNode n = MAPPER.readTree(raw);
-
-            return decideResponseText(n.path("t").asText(""), n.path("p").asText(""), n.path("r").asBoolean(false));
-
-        } catch (Exception e) {
-
-            return "";
-
-        }
-
-    }
-
-
-
     /**
-
-     * S2.2 / AUD-39 (JUDGE REJECT-CORRECTION, plan Step 4.1 contract):
-
-     * - reasoning step -> ""
-
-     * - any of USER_CHAT:/USER_MSG:/AGENT_PAUSE:/AGENT_STOP:/AGENT_DONE:/AGENT_SESSION_MIGRATE_* anywhere in text -> full text
-
-     * - marker absent + no pre -> ""
-
-     * - marker absent + pre + after>100 chars -> INVALID_RESPONSE_TEXT_AFTER_BLOCK_<len>
-
-     * - marker absent + pre + after<=100 chars -> preText
-
-     * Package-private static for unit testing.
-
+     * Active extraction (D35): per-block Copy plus the OS clipboard under the sentinel protocol.
+     * Scopes to the LAST ASSISTANT_MESSAGE slot; counts code blocks and identified Copy buttons.
+     * If blockCount != 1 or copyCount != 1 returns INVALID_RESPONSE_BLOCK_COUNT_ plus blockCount.
+     * Otherwise holds CLIPBOARD_LOCK across the whole sequence: setText sentinel, verify via
+     * getTextWithRetry, click the identified Copy button (trusted CDP mouse per 1.5.2), poll
+     * getText at 150 ms up to 5 s until non-blank and != sentinel (up to 3 attempts).
+     * On success returns the clipboard body; on exhausted failure returns the clipboard sentinel.
+     * Never reads the polluted and virtualized DOM text of a code block.
      */
-
-        static String decideResponseText(String text, String preText, boolean reasoning) {
-        if (reasoning) return "";
-        String t = text == null ? "" : text;
-        String p = preText == null ? "" : preText;
-        if (t.isEmpty()) return "";
-        if (!p.isEmpty()) {
-            String pTrim = p.trim();
-            if (!pTrim.isEmpty()) {
-                int idx = t.indexOf(pTrim);
-                if (idx < 0) {
-                    return "INVALID_RESPONSE_TEXT_AFTER_BLOCK_" + t.length();
-                }
-                String after = t.substring(idx + pTrim.length()).trim();
-                if (containsAnyMarker(after)) {
-                    return "INVALID_RESPONSE_TEXT_AFTER_BLOCK_" + after.length();
-                }
-                if (after.length() > 100) {
-                    return "INVALID_RESPONSE_TEXT_AFTER_BLOCK_" + after.length();
-                }
-                return pTrim;
-            }
+    public String readLastResponse() {
+        int blocks = 0;
+        int copies = 0;
+        try {
+            String countExpr = "(function(){var slots=document.querySelectorAll(\"" + escapeJs(QwenSelectors.ASSISTANT_MESSAGE) + "\");"
+                    + "if(slots.length===0)return JSON.stringify({blocks:0,copies:0});"
+                    + "var last=slots[slots.length-1];"
+                    + "var pres=last.querySelectorAll(\"" + escapeJs(QwenSelectors.CODE_BLOCK) + "\");"
+                    + "var btns=last.querySelectorAll(\"" + escapeJs(QwenSelectors.CODE_COPY_BUTTON) + "\");"
+                    + "var c=0;"
+                    + "for(var i=0;i<btns.length;i++){"
+                    + "var u=btns[i].querySelector(\"use\");if(!u)continue;"
+                    + "var id=u.getAttribute(\"xlink:href\")||u.getAttribute(\"href\")||\"\";"
+                    + "if(id===\"" + escapeJs(QwenSelectors.CODE_COPY_ICON) + "\")c++;}"
+                    + "return JSON.stringify({blocks:pres.length,copies:c});})()";
+            String countJson = evaluate(countExpr);
+            JsonNode cn = MAPPER.readTree(countJson);
+            blocks = cn.path("blocks").asInt(0);
+            copies = cn.path("copies").asInt(0);
+        } catch (Exception e) {
+            AppLogger.warn("CdpQwen.readLastResponse: block count unreadable: " + e.getMessage());
+            return "INVALID_RESPONSE_BLOCK_COUNT_0";
         }
-        if (t.contains("USER_CHAT:")) return t;
-        if (containsAnyMarker(t)) return "INVALID_RESPONSE_TEXT_AFTER_BLOCK_" + t.length();
-        return "";
+        if (blocks != 1 || copies != 1) {
+            AppLogger.warn("CdpQwen.readLastResponse: one copyable block required, blocks="
+                    + blocks + " copies=" + copies);
+            return "INVALID_RESPONSE_BLOCK_COUNT_" + blocks;
+        }
+        ClipboardService.CLIPBOARD_LOCK.lock();
+        try {
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                String sentinel = "__FREEMAF_SENTINEL_" + System.nanoTime() + "__";
+                String body = copyCodeBlockOnce(sentinel, attempt);
+                if (body != null) return body;
+            }
+        } finally {
+            ClipboardService.CLIPBOARD_LOCK.unlock();
+        }
+        AppLogger.warn("CdpQwen.readLastResponse: copy failed after 3 attempts");
+        return "INVALID_RESPONSE_CLIPBOARD";
     }
 
-    private static boolean containsAnyMarker(String s) {
-        if (s == null) return false;
-        return s.contains("USER_CHAT:")
-                || s.contains("USER_MSG:")
-                || s.contains("AGENT_PAUSE:")
-                || s.contains("AGENT_STOP:")
-                || s.contains("AGENT_DONE:")
-                || s.contains("AGENT_SESSION_MIGRATE_");
+    /** Test seam: injects a clipboard double without touching the OS clipboard. */
+    void setClipboardService(ClipboardService service) {
+        if (service != null) this.clipboardService = service;
     }
 
+    private String copyCodeBlockOnce(String sentinel, int attempt) {
+        try {
+            clipboardService.setText(sentinel);
+            if (!sentinel.equals(clipboardService.getTextWithRetry())) {
+                AppLogger.warn("CdpQwen.readLastResponse: sentinel not verified, attempt " + attempt);
+                return null;
+            }
+            if (!clickCodeCopy()) {
+                AppLogger.warn("CdpQwen.readLastResponse: Copy not clickable, attempt " + attempt);
+                return null;
+            }
+            long deadline = System.currentTimeMillis() + 5000L;
+            while (System.currentTimeMillis() < deadline) {
+                String v = clipboardService.getText();
+                if (v != null && !v.trim().isEmpty() && !sentinel.equals(v)) return v;
+                sleep(150L);
+            }
+            AppLogger.warn("CdpQwen.readLastResponse: clipboard unchanged, attempt " + attempt);
+        } catch (Exception e) {
+            AppLogger.warn("CdpQwen.readLastResponse: clipboard error, attempt " + attempt + ": " + e.getMessage());
+        }
+        return null;
+    }
 
+    private boolean clickCodeCopy() {
+        String rectExpr = "(function(){var slots=document.querySelectorAll(\"" + escapeJs(QwenSelectors.ASSISTANT_MESSAGE) + "\");"
+                + "if(slots.length===0)return \"\";"
+                + "var last=slots[slots.length-1];"
+                + "var pres=last.querySelectorAll(\"" + escapeJs(QwenSelectors.CODE_BLOCK) + "\");"
+                + "if(pres.length!==1)return \"\";"
+                + "var btns=pres[0].querySelectorAll(\"" + escapeJs(QwenSelectors.CODE_COPY_BUTTON) + "\");"
+                + "var hit=null;"
+                + "for(var i=0;i<btns.length;i++){"
+                + "var u=btns[i].querySelector(\"use\");if(!u)continue;"
+                + "var id=u.getAttribute(\"xlink:href\")||u.getAttribute(\"href\")||\"\";"
+                + "if(id===\"" + escapeJs(QwenSelectors.CODE_COPY_ICON) + "\"){hit=btns[i];break;}}"
+                + "if(!hit)return \"\";"
+                + "if(hit.disabled===true||hit.getAttribute(\"aria-disabled\")===\"true\")return \"\";"
+                + "hit.scrollIntoView({block:\"center\",inline:\"nearest\"});"
+                + "var r=hit.getBoundingClientRect();"
+                + "if(r.width===0||r.height===0)return \"\";"
+                + "return JSON.stringify({x:r.left+r.width/2,y:r.top+r.height/2});})()";
+        String rectJson = evaluate(rectExpr);
+        if (rectJson == null || !rectJson.contains("x")) return false;
+        try {
+            JsonNode rj = MAPPER.readTree(rectJson);
+            double cx = rj.path("x").asDouble();
+            double cy = rj.path("y").asDouble();
+            Map<String, Object> moved = new HashMap<>();
+            moved.put("type", "mouseMoved");
+            moved.put("x", cx);
+            moved.put("y", cy);
+            activeTab.send("Input.dispatchMouseEvent", moved);
+            Map<String, Object> press = new HashMap<>();
+            press.put("type", "mousePressed");
+            press.put("x", cx);
+            press.put("y", cy);
+            press.put("button", "left");
+            press.put("clickCount", 1);
+            activeTab.send("Input.dispatchMouseEvent", press);
+            Map<String, Object> release = new HashMap<>();
+            release.put("type", "mouseReleased");
+            release.put("x", cx);
+            release.put("y", cy);
+            release.put("button", "left");
+            release.put("clickCount", 1);
+            activeTab.send("Input.dispatchMouseEvent", release);
+            return true;
+        } catch (Exception e) {
+            AppLogger.warn("CdpQwen.clickCodeCopy: dispatch failed: " + e.getMessage());
+            return false;
+        }
+    }
 
-
-
-
+    /** Code presence in the last slot: O2 completeness evidence for collapsed code-only answers. */
+    private boolean lastSlotHasCodeBlock() {
+        String expr = "(function(){var s=document.querySelectorAll(\"" + escapeJs(QwenSelectors.ASSISTANT_MESSAGE) + "\");"
+                + "if(s.length===0)return \"0\";"
+                + "var last=s[s.length-1];"
+                + "var n=last.querySelectorAll(\"" + escapeJs(QwenSelectors.CODE_BLOCK) + "\").length;"
+                + "return n>0?\"1\":\"0\";})()";
+        return "1".equals(evaluate(expr));
+    }
 
     public String waitForResponse(long timeoutMs) throws TimeoutException {
         long deadline = System.currentTimeMillis() + timeoutMs;
@@ -895,26 +1170,26 @@ int afterInsertLen = afterInsertText.length();
             }
 
             // Quota banner short-circuit: never click Upgrade, never wait the full timeout.
-            String bannerCount = evaluate("String(document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.QUOTA_BANNER) + "\").length)");
+            String bannerCount = evaluate("String(document.querySelectorAll(\"" + escapeJs(QwenSelectors.QUOTA_BANNER) + "\").length)");
             int bannerN = 0;
             try { bannerN = Integer.parseInt(bannerCount.trim()); } catch (Exception ignored) { }
             if (bannerN > 0) {
-                AppLogger.warn("CdpDeepSeek.waitForResponse: quota banner detected (count=" + bannerN + "), short-circuiting");
-                throw new IllegalStateException("Qwen quota banner detected: " + DeepSeekSelectors.QUOTA_BANNER + " present; generation limit reached");
+                AppLogger.warn("CdpQwen.waitForResponse: quota banner detected (count=" + bannerN + "), short-circuiting");
+                throw new IllegalStateException("Qwen quota banner detected: " + QwenSelectors.QUOTA_BANNER + " present; generation limit reached");
             }
 
             // Dual variants: collapse to a single answer before stabilization (step 1.4.2).
-            String dualCount = evaluate("String(document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.DUAL_MESSAGE) + "\").length)");
+            String dualCount = evaluate("String(document.querySelectorAll(\"" + escapeJs(QwenSelectors.DUAL_MESSAGE) + "\").length)");
             int dualN = 0;
             try { dualN = Integer.parseInt(dualCount.trim()); } catch (Exception ignored) { }
             if (dualN > 0) {
-                AppLogger.info("CdpDeepSeek.waitForResponse: dual message detected (count=" + dualN + "); collapsing");
+                AppLogger.info("CdpQwen.waitForResponse: dual message detected (count=" + dualN + "); collapsing");
                 handleDualVariants(deadline);
             }
 
             int curCount = countAssistantMessages();
             if (curCount < preCount) {
-                AppLogger.warn("CdpDeepSeek.waitForResponse: count dropped from " + preCount + " to " + curCount + "; treating as DOM virtualization, updating baseline");
+                AppLogger.warn("CdpQwen.waitForResponse: count dropped from " + preCount + " to " + curCount + "; treating as DOM virtualization, updating baseline");
                 preCount = curCount;
                 String newPre = readLastResponseSignal();
                 if (newPre != null && !newPre.isEmpty() && !newPre.equals(preText)) {
@@ -928,10 +1203,10 @@ int afterInsertLen = afterInsertText.length();
             if (nowMs - lastDiagMs >= 5000L) {
                 lastDiagMs = nowMs;
                 try {
-                    String stopC = evaluate("String(document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.STOP_BUTTON) + "\").length)");
-                    AppLogger.info("CdpDeepSeek.waitForResponse diag: cur=" + curCount + " pre=" + preCount + " preLen=" + preText.length() + " stop=" + stopC + " dual=" + dualN + " banner=" + bannerN + " lastLen=" + (last == null ? 0 : last.length()));
+                    String stopC = evaluate("String(document.querySelectorAll(\"" + escapeJs(QwenSelectors.STOP_BUTTON) + "\").length)");
+                    AppLogger.info("CdpQwen.waitForResponse diag: cur=" + curCount + " pre=" + preCount + " preLen=" + preText.length() + " stop=" + stopC + " dual=" + dualN + " banner=" + bannerN + " lastLen=" + (last == null ? 0 : last.length()));
                 } catch (Exception diagEx) {
-                    AppLogger.warn("CdpDeepSeek.waitForResponse diag error: " + diagEx.getMessage());
+                    AppLogger.warn("CdpQwen.waitForResponse diag error: " + diagEx.getMessage());
                 }
             }
 
@@ -948,11 +1223,11 @@ int afterInsertLen = afterInsertText.length();
             if (cur != null && !cur.isEmpty()) {
                 boolean isNew = computeIsNew(cur, preText, curCount, preCount, false);
                 if (isNew) {
-                    boolean complete = isResponseComplete(cur);
+                    boolean complete = isResponseComplete(cur) || lastSlotHasCodeBlock();
                     if (complete && cur.equals(last)) {
                         stableCount++;
                         if (stableCount >= 8) {
-                            return cur;
+                            return readLastResponse();
                         }
                     } else {
                         stableCount = 0;
@@ -1007,19 +1282,6 @@ int afterInsertLen = afterInsertText.length();
 
     }
 
-
-
-private static final java.util.regex.Pattern BARE_CMDLET_VERB =
-
-            java.util.regex.Pattern.compile(
-
-                    "(?i)^(Set|Get|New|Remove|Add|Out|Start|Stop|Wait|Copy|Move|Rename|Clear|Test|Import|Export|Invoke|Push|Pop|Group|Where|ForEach)$");
-
-
-
-
-
-
     static boolean isResponseComplete(String raw) {
 
         if (raw == null || raw.isEmpty()) return false;
@@ -1044,29 +1306,12 @@ private static final java.util.regex.Pattern BARE_CMDLET_VERB =
 
     }
 
-
-
-
-
-
-    private static int countChar(String s, char c) {
-
-        int n = 0;
-
-        for (int i = 0; i < s.length(); i++) if (s.charAt(i) == c) n++;
-
-        return n;
-
-    }
-
-
-
     /** Interim Qwen stabilization signal only; never a faithful code source. Final extraction lands in 1.5. */
     private String readLastResponseSignal() {
-        String expr = "(function(){var slots=document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.ASSISTANT_MESSAGE) + "\");"
+        String expr = "(function(){var slots=document.querySelectorAll(\"" + escapeJs(QwenSelectors.ASSISTANT_MESSAGE) + "\");"
                 + "if(slots.length===0)return '';"
                 + "var last=slots[slots.length-1];"
-                + "var code=last.querySelector(\"" + escapeJs(DeepSeekSelectors.CODE_BLOCK) + "\");"
+                + "var code=last.querySelector(\"" + escapeJs(QwenSelectors.CODE_BLOCK) + "\");"
                 + "var text=(last.innerText||'').trim();"
                 + "return text.length===0&&code?'[code-present]':text;})()";
         String v = evaluate(expr);
@@ -1075,7 +1320,7 @@ private static final java.util.regex.Pattern BARE_CMDLET_VERB =
 
     private int countAssistantMessages() {
         String expr = "String(document.querySelectorAll(\""
-                + escapeJs(DeepSeekSelectors.ASSISTANT_MESSAGE)
+                + escapeJs(QwenSelectors.ASSISTANT_MESSAGE)
                 + "\").length)";
         String v = evaluate(expr);
         try {
@@ -1088,7 +1333,7 @@ private static final java.util.regex.Pattern BARE_CMDLET_VERB =
     public int getAssistantMessageCount() {         return countAssistantMessages();     }
 
     private long countStreaming() {
-        String expr = "String(document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.STOP_BUTTON) + "\").length)";
+        String expr = "String(document.querySelectorAll(\"" + escapeJs(QwenSelectors.STOP_BUTTON) + "\").length)";
         String v = evaluate(expr);
         try {
             return Long.parseLong(v);
@@ -1098,18 +1343,18 @@ private static final java.util.regex.Pattern BARE_CMDLET_VERB =
     }
 
     private void handleDualVariants(long deadline) {
-        String cardsExpr = "(function(){var ws=document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.DUAL_MESSAGE) + "\");"
+        String cardsExpr = "(function(){var ws=document.querySelectorAll(\"" + escapeJs(QwenSelectors.DUAL_MESSAGE) + "\");"
                 + "if(ws.length===0)return \"no-dual\";"
                 + "var w=ws[ws.length-1];var all=w.querySelectorAll(\"[class*=smrm-card]\");var out=[];"
                 + "for(var i=0;i<all.length;i++){var c=all[i];"
                 + "if(!c.classList||!c.classList.contains(\"smrm-card\"))continue;"
-                + "var b=c.querySelector(\"" + escapeJs(DeepSeekSelectors.PREFER_BUTTON) + "\");"
-                + "var slot=c.querySelector(\"" + escapeJs(DeepSeekSelectors.ASSISTANT_MESSAGE) + "\");"
+                + "var b=c.querySelector(\"" + escapeJs(QwenSelectors.PREFER_BUTTON) + "\");"
+                + "var slot=c.querySelector(\"" + escapeJs(QwenSelectors.ASSISTANT_MESSAGE) + "\");"
                 + "var loading=c.querySelectorAll(\"[class*=response-loading]\").length;"
                 + "var len=slot?(slot.innerText||\"\").trim().length:0;"
                 + "var dis=(b&&(b.disabled===true||b.getAttribute(\"aria-disabled\")===\"true\"))?1:0;"
                 + "out.push(loading+\"|\"+len+\"|\"+dis);}return out.join(\";\");})()";
-        String stopExpr = "(function(){var b=document.querySelector(\"" + escapeJs(DeepSeekSelectors.STOP_BUTTON) + "\");"
+        String stopExpr = "(function(){var b=document.querySelector(\"" + escapeJs(QwenSelectors.STOP_BUTTON) + "\");"
                 + "if(!b)return \"no-stop\";"
                 + "if(b.disabled===true||b.getAttribute(\"aria-disabled\")===\"true\")return \"disabled\";"
                 + "b.click();return \"clicked-stop\";})()";
@@ -1158,13 +1403,13 @@ private static final java.util.regex.Pattern BARE_CMDLET_VERB =
             } else if (!preferClicked && idx < cards.length) {
                 String[] f = cards[idx].split("\\|");
                 if (f.length >= 3 && "0".equals(f[2].trim())) {
-                    String preferExpr = "(function(){var ws=document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.DUAL_MESSAGE) + "\");"
+                    String preferExpr = "(function(){var ws=document.querySelectorAll(\"" + escapeJs(QwenSelectors.DUAL_MESSAGE) + "\");"
                             + "if(ws.length===0)return \"no-dual\";"
                             + "var w=ws[ws.length-1];var all=w.querySelectorAll(\"[class*=smrm-card]\");var k=0;"
                             + "for(var i=0;i<all.length;i++){var c=all[i];"
                             + "if(!c.classList||!c.classList.contains(\"smrm-card\"))continue;"
                             + "if(k++!==" + idx + ")continue;"
-                            + "var b=c.querySelector(\"" + escapeJs(DeepSeekSelectors.PREFER_BUTTON) + "\");"
+                            + "var b=c.querySelector(\"" + escapeJs(QwenSelectors.PREFER_BUTTON) + "\");"
                             + "if(!b)return \"no-prefer\";"
                             + "if(b.disabled===true||b.getAttribute(\"aria-disabled\")===\"true\")return \"disabled\";"
                             + "b.click();return \"clicked-prefer\";}return \"no-prefer\";})()";
@@ -1753,7 +1998,7 @@ public void attachFile(Path path) throws CdpAttachException {
 
         // FIX28: composer blob-img baseline before attach
 
-        String baselineJson = evaluate("String((function(){var t=document.querySelector('textarea[name=search]');if(!t)return '{\"total\":0,\"composer\":0}';function inComposer(el){var p=el;for(var i=0;i<8&&p;i++){if(p.querySelector&&p.querySelector('textarea[name=search]'))return true;p=p.parentElement;}return false;}var imgs=document.querySelectorAll('img[src^=\"blob:\"]');var total=imgs.length;var comp=0;for(var k=0;k<imgs.length;k++){if(inComposer(imgs[k]))comp++;}return JSON.stringify({total:total,composer:comp});})())");
+        String baselineJson = evaluate("String((function(){var t=document.querySelector(" + escapeJs(QwenSelectors.INPUT) + ");if(!t)return '{\"total\":0,\"composer\":0}';function inComposer(el){var p=el;for(var i=0;i<8&&p;i++){if(p.querySelector&&p.querySelector(" + escapeJs(QwenSelectors.INPUT) + "))return true;p=p.parentElement;}return false;}var imgs=document.querySelectorAll('img[src^=\"blob:\"]');var total=imgs.length;var comp=0;for(var k=0;k<imgs.length;k++){if(inComposer(imgs[k]))comp++;}return JSON.stringify({total:total,composer:comp});})())");
 
 
 
@@ -1781,7 +2026,7 @@ public void attachFile(Path path) throws CdpAttachException {
 
         }
 
-        Integer inputNodeId = querySelectorNodeId(rootNodeId, DeepSeekSelectors.FILE_INPUT);
+        Integer inputNodeId = querySelectorNodeId(rootNodeId, QwenSelectors.FILE_INPUT);
 
 
 
@@ -1831,11 +2076,11 @@ public void attachFile(Path path) throws CdpAttachException {
 
                     activeTab.send("Input.dispatchMouseEvent", release);
 
-                    AppLogger.info("CdpDeepSeek.attachFileViaChooser: dispatched CDP mouse click at " + cx + "," + cy);
+                    AppLogger.info("CdpQwen.attachFileViaChooser: dispatched CDP mouse click at " + cx + "," + cy);
 
                 } else {
 
-                    AppLogger.warn("CdpDeepSeek.attachFileViaChooser: attach button rect not found, falling back to element.click()");
+                    AppLogger.warn("CdpQwen.attachFileViaChooser: attach button rect not found, falling back to element.click()");
 
                     String fix18Result = evaluate("(function(){var i=document.querySelector('input[type=file]');if(!i)return 'no-input';i.click();return 'input-clicked';})()");
 
@@ -1875,7 +2120,7 @@ public void attachFile(Path path) throws CdpAttachException {
 
             } catch (Exception mce) {
 
-                AppLogger.warn("CdpDeepSeek.attachFileViaChooser: CDP mouse click failed: " + mce.getMessage());
+                AppLogger.warn("CdpQwen.attachFileViaChooser: CDP mouse click failed: " + mce.getMessage());
 
                 clickAttachButton();
 
@@ -1887,7 +2132,7 @@ public void attachFile(Path path) throws CdpAttachException {
 
             if (rootNodeId != null) {
 
-                inputNodeId = querySelectorNodeId(rootNodeId, DeepSeekSelectors.FILE_INPUT);
+                inputNodeId = querySelectorNodeId(rootNodeId, QwenSelectors.FILE_INPUT);
 
             }
 
@@ -1939,7 +2184,7 @@ public void attachFile(Path path) throws CdpAttachException {
 
         // Just wait for the attachment to appear in the UI.
 
-        AppLogger.info("CdpDeepSeek.attachFile: setFileInputFiles sent, waiting for DOM...");
+        AppLogger.info("CdpQwen.attachFile: setFileInputFiles sent, waiting for DOM...");
 
         try {
 
@@ -1951,7 +2196,7 @@ public void attachFile(Path path) throws CdpAttachException {
 
         } catch (CdpAttachException e) {
 
-            AppLogger.warn("CdpDeepSeek.attachFile: attachment did not appear after setFileInputFiles, trying DataTransfer fallback");
+            AppLogger.warn("CdpQwen.attachFile: attachment did not appear after setFileInputFiles, trying DataTransfer fallback");
 
         }
 
@@ -2049,7 +2294,7 @@ public void attachFile(Path path) throws CdpAttachException {
 
         String expr = "(function(){var b=document.querySelector(\""
 
-                + escapeJs(DeepSeekSelectors.ATTACH_BUTTON)
+                + escapeJs(QwenSelectors.ATTACH_BUTTON)
 
                 + "\");if(!b)return '';b.focus();b.click();return 'clicked';})()";
 
@@ -2178,7 +2423,7 @@ public void attachFile(Path path) throws CdpAttachException {
 
         long deadline = System.currentTimeMillis() + timeoutMs;
 
-        String expr = "String(document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.ATTACHMENT_NODE) + "\").length)";
+        String expr = "String(document.querySelectorAll(\"" + escapeJs(QwenSelectors.ATTACHMENT_NODE) + "\").length)";
 
         while (System.currentTimeMillis() < deadline) {
 
@@ -2215,7 +2460,7 @@ public void attachFile(Path path) throws CdpAttachException {
 
         while (System.currentTimeMillis() < deadline) {
 
-            String json = evaluate("String((function(){var t=document.querySelector('textarea[name=search]');if(!t)return '{\"composerBlob\":-1,\"totalBlob\":-1,\"attachNodes\":-1}';function inComposer(el){var p=el;for(var i=0;i<8&&p;i++){if(p.querySelector&&p.querySelector('textarea[name=search]'))return true;p=p.parentElement;}return false;}var imgs=document.querySelectorAll('img[src^=\"blob:\"]');var total=imgs.length;var comp=0;for(var k=0;k<imgs.length;k++){if(inComposer(imgs[k]))comp++;}var an=document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.ATTACHMENT_NODE) + "\").length;return JSON.stringify({composerBlob:comp,totalBlob:total,attachNodes:an});})())");
+            String json = evaluate("String((function(){var t=document.querySelector(" + escapeJs(QwenSelectors.INPUT) + ");if(!t)return '{\"composerBlob\":-1,\"totalBlob\":-1,\"attachNodes\":-1}';function inComposer(el){var p=el;for(var i=0;i<8&&p;i++){if(p.querySelector&&p.querySelector(" + escapeJs(QwenSelectors.INPUT) + "))return true;p=p.parentElement;}return false;}var imgs=document.querySelectorAll('img[src^=\"blob:\"]');var total=imgs.length;var comp=0;for(var k=0;k<imgs.length;k++){if(inComposer(imgs[k]))comp++;}var an=document.querySelectorAll(\"" + escapeJs(QwenSelectors.ATTACHMENT_NODE) + "\").length;return JSON.stringify({composerBlob:comp,totalBlob:total,attachNodes:an});})())");
 
             int curComposer = -1;
 
@@ -2383,7 +2628,7 @@ private boolean attachFileViaDragEvent(Path path) {
 
 
 
-                String cardsCount = evaluate("String(document.querySelectorAll(\"" + escapeJs(DeepSeekSelectors.ATTACHMENT_NODE) + "\").length)");
+                String cardsCount = evaluate("String(document.querySelectorAll(\"" + escapeJs(QwenSelectors.ATTACHMENT_NODE) + "\").length)");
 
                 String inputFiles = evaluate("String((function(){var i=document.querySelector('input[type=file]');return i && i.files ? i.files.length : -1;})())");
 
@@ -2451,7 +2696,7 @@ private boolean attachFileViaDragEvent(Path path) {
 
             js.append("(function(){");
 
-            js.append("var t=document.querySelector('textarea[name=search]');if(!t)return 'no-textarea';");
+            js.append("var t=document.querySelector(" + escapeJs(QwenSelectors.INPUT) + ");if(!t)return 'no-textarea';");
 
             js.append("try{");
 
@@ -2504,10 +2749,10 @@ private boolean attachFileViaDragEvent(Path path) {
             String safeMime = mimeType.replace("'", "\\'");
 
             // Use a synthetic drop event on the composer textarea.
-            // DeepSeek ComposerAttachments listens for drop, not change.
+            // Legacy ComposerAttachments listens for drop, not change.
             StringBuilder a = new StringBuilder();
             a.append("(function(){");
-            a.append("var t=document.querySelector('textarea[name=search]');if(!t)return 'no-textarea';");
+            a.append("var t=document.querySelector(" + escapeJs(QwenSelectors.INPUT) + ");if(!t)return 'no-textarea';");
             a.append("try{");
             a.append("var b64='").append(base64).append("';");
             a.append("var bin=atob(b64);");

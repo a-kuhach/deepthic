@@ -44,6 +44,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.Mockito.never;
 
 
 
@@ -151,13 +153,13 @@ class CdpAttachFallbackTest {
 
 
 
-        CdpDeepSeek deepSeek = new CdpDeepSeek(session, login);
+        CdpQwen qwen = new CdpQwen(session, login);
 
-        Field f = CdpDeepSeek.class.getDeclaredField("activeTab");
+        Field f = CdpQwen.class.getDeclaredField("activeTab");
 
         f.setAccessible(true);
 
-        f.set(deepSeek, tab);
+        f.set(qwen, tab);
 
 
 
@@ -167,7 +169,7 @@ class CdpAttachFallbackTest {
 
         try {
 
-            deepSeek.attachFile(file);
+            qwen.attachFile(file);
 
         } finally {
 
@@ -203,4 +205,53 @@ class CdpAttachFallbackTest {
 
     }
 
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void attachFileUsesPrimaryPathWhenFileInputPresent() throws Exception {
+        CdpSession session = Mockito.mock(CdpSession.class);
+        LoginFallbackHandler login = Mockito.mock(LoginFallbackHandler.class);
+        TabSession tab = Mockito.mock(TabSession.class);
+        ObjectNode rootResp = MAPPER.createObjectNode();
+        rootResp.putObject("result").putObject("root").put("nodeId", 1);
+        when(tab.send(eq("DOM.getDocument"), any())).thenReturn(rootResp);
+        ObjectNode qResp = MAPPER.createObjectNode();
+        qResp.putObject("result").put("nodeId", 5);
+        when(tab.send(eq("DOM.querySelector"), any())).thenReturn(qResp);
+        ObjectNode ok = MAPPER.createObjectNode();
+        ok.putObject("result");
+        when(tab.send(eq("DOM.setFileInputFiles"), any())).thenReturn(ok);
+        when(tab.send(eq("Runtime.evaluate"), any())).thenAnswer(inv -> {
+            Map params = inv.getArgument(1);
+            String expr = String.valueOf(params.get("expression"));
+            String val;
+            if (expr.contains("composerBlob")) {
+                val = "{\"composerBlob\":1,\"totalBlob\":1,\"attachNodes\":1}";
+            } else if (expr.contains("blob:")) {
+                val = "{\"total\":0,\"composer\":0}";
+            } else {
+                val = "";
+            }
+            ObjectNode resp = MAPPER.createObjectNode();
+            resp.putObject("result").put("value", val);
+            return resp;
+        });
+        CdpQwen qwen = new CdpQwen(session, login);
+        Field f = CdpQwen.class.getDeclaredField("activeTab");
+        f.setAccessible(true);
+        f.set(qwen, tab);
+        Path file = Files.createTempFile("s181-attach-primary", ".txt");
+        Files.writeString(file, "x");
+        try {
+            qwen.attachFile(file);
+        } finally {
+            Files.deleteIfExists(file);
+        }
+        ArgumentCaptor cap = ArgumentCaptor.forClass(Map.class);
+        verify(tab).send(eq("DOM.setFileInputFiles"), (Map) cap.capture());
+        Map sent = (Map) cap.getValue();
+        assertEquals(5, sent.get("nodeId"));
+        assertNull(sent.get("backendNodeId"));
+        verify(tab, never()).send(eq("Page.setInterceptFileChooserDialog"), any());
+    }
 }

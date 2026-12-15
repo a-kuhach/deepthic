@@ -34,8 +34,8 @@ public final class CdpBootstrap {
 
     private Process chromeProcess;
     private CdpSession session;
-    private CdpDeepSeek executor;
-    private CdpDeepSeek reviewer;
+    private CdpQwen executor;
+    private CdpQwen reviewer;
     private CdpTabInfo executorTabInfo;
     private CdpTabInfo reviewerTabInfo;
     private LoginFallbackHandler loginHandler;
@@ -205,10 +205,10 @@ public final class CdpBootstrap {
 
     private boolean probeAdoptedLogin(CdpTabInfo tab) {
         CdpSession probeSession = null;
-        CdpDeepSeek probe = null;
+        CdpQwen probe = null;
         try {
             probeSession = new CdpSession(port);
-            probe = new CdpDeepSeek(probeSession, null, tab);
+            probe = new CdpQwen(probeSession, null, tab);
             return probe.checkLoggedIn();
         } catch (Exception e) {
             AppLogger.warn("CdpBootstrap.probeAdoptedLogin: " + e.getMessage());
@@ -224,7 +224,7 @@ public final class CdpBootstrap {
 
     private void ensureLoggedInHeadful() throws IOException {
         try {
-            CdpDeepSeek probe = new CdpDeepSeek(session, loginHandler);
+            CdpQwen probe = new CdpQwen(session, loginHandler);
             try { probe.open(); } catch (Exception ex) { AppLogger.info("CdpBootstrap(headful): probe.open failed (expected when login is required): " + ex.getMessage()); }
             boolean loggedIn = false;
             try { loggedIn = probe.checkLoggedIn(); } catch (Exception ignored) { }
@@ -255,7 +255,7 @@ public final class CdpBootstrap {
 
     private synchronized void ensureLoggedInOrRelogin() throws IOException {
         try {
-            CdpDeepSeek probe = new CdpDeepSeek(session, loginHandler);
+            CdpQwen probe = new CdpQwen(session, loginHandler);
             // FIX33: probe.open may fail when login is required (input not found); do not propagate.
             boolean loggedIn = false;
             try {
@@ -284,7 +284,7 @@ public final class CdpBootstrap {
             if (!http.waitForPort(PORT_WAIT_MS)) throw new IOException("Headful Chrome did not open on port " + port);
             session = new CdpSession(port);
 
-            CdpDeepSeek headfulProbe = new CdpDeepSeek(session, loginHandler);
+            CdpQwen headfulProbe = new CdpQwen(session, loginHandler);
 
             // FIX33: headfulProbe.open may fail when login is required; forced navigate below still works.
             try {
@@ -502,14 +502,15 @@ public final class CdpBootstrap {
     }
 
 
-    public synchronized CdpDeepSeek openExecutor() throws Exception {
+    public synchronized CdpQwen openExecutor() throws Exception {
         ensureStarted();
         String stored = config.getCdpExecutorTabId();
         if (allowReuseSession && !stored.isEmpty()) {
             CdpTabInfo existing = findTabById(stored);
             if (existing != null) {
                 AppLogger.info("CdpBootstrap.openExecutor: adopting stored tab " + stored);
-                executor = new CdpDeepSeek(session, loginHandler, existing);
+                executor = new CdpQwen(session, loginHandler, existing);
+                ensureModelGate(executor, "openExecutor(adopt)");
                 executorTabInfo = existing;
                 // A1-focus-preservation-comment (activateTab skipped: focus preservation)
                 return executor;
@@ -526,14 +527,15 @@ public final class CdpBootstrap {
         return executor;
     }
 
-    public synchronized CdpDeepSeek openReviewer() throws Exception {
+    public synchronized CdpQwen openReviewer() throws Exception {
         ensureStarted();
         String stored = config.getCdpReviewerTabId();
         if (allowReuseSession && !stored.isEmpty()) {
             CdpTabInfo existing = findTabById(stored);
             if (existing != null) {
                 AppLogger.info("CdpBootstrap.openReviewer: adopting stored tab " + stored);
-                reviewer = new CdpDeepSeek(session, loginHandler, existing);
+                reviewer = new CdpQwen(session, loginHandler, existing);
+                ensureModelGate(reviewer, "openReviewer(adopt)");
                 reviewerTabInfo = existing;
                 // A1-focus-preservation-comment (activateTab skipped: focus preservation)
                 return reviewer;
@@ -556,16 +558,28 @@ public final class CdpBootstrap {
         return null;
     }
 
-    private CdpDeepSeek openRole() throws Exception {
-        CdpDeepSeek ds = new CdpDeepSeek(session, loginHandler);
+    /**
+     * Model gate (D29): the displayed model is per-chat state, so every open and every stored-tab
+     * adopt re-selects the target model. Failure is a blocker, never a silent wrong-model session.
+     */
+    private void ensureModelGate(CdpQwen ds, String context) {
+        if (!ds.ensureModel(QwenSelectors.MODEL_NAME_QWEN4_MAX)) {
+            throw new IllegalStateException("CdpBootstrap." + context + ": model gate failed, "
+                    + QwenSelectors.MODEL_NAME_QWEN4_MAX + " could not be selected");
+        }
+    }
+
+    private CdpQwen openRole() throws Exception {
+        CdpQwen ds = new CdpQwen(session, loginHandler);
         ds.open();
         ds.waitForInput(INPUT_WAIT_MS);
+        ensureModelGate(ds, "openRole");
         return ds;
     }
 
     public synchronized void closeExecutor() {
         CdpTabInfo tab = executorTabInfo; executorTabInfo = null;
-        CdpDeepSeek ex = executor; executor = null;
+        CdpQwen ex = executor; executor = null;
         if (tab != null && session != null) { try { session.closeTab(tab); } catch (Exception ignored) { } }
         if (ex != null) { try { ex.closeActiveTab(); } catch (Exception ignored) { } }
         config.setCdpExecutorTabId("");
@@ -573,7 +587,7 @@ public final class CdpBootstrap {
 
     public synchronized void closeReviewer() {
         CdpTabInfo tab = reviewerTabInfo; reviewerTabInfo = null;
-        CdpDeepSeek rev = reviewer; reviewer = null;
+        CdpQwen rev = reviewer; reviewer = null;
         if (tab != null && session != null) { try { session.closeTab(tab); } catch (Exception ignored) { } }
         if (rev != null) { try { rev.closeActiveTab(); } catch (Exception ignored) { } }
         config.setCdpReviewerTabId("");
@@ -694,8 +708,8 @@ public final class CdpBootstrap {
         }
     }
 
-    public CdpDeepSeek executor() { return executor; }
-    public CdpDeepSeek reviewer() { return reviewer; }
+    public CdpQwen executor() { return executor; }
+    public CdpQwen reviewer() { return reviewer; }
 
 
     /**

@@ -16,7 +16,7 @@ import static org.mockito.Mockito.when;
 
 class AutomationLoopPendingUserTest {
 
-    private static AutomationLoop newLoopWithQueue(PromptQueue pq) { WindowManager wm = mock(WindowManager.class); when(wm.hwnd()).thenReturn(null); return new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class), mock(StatusMarker.class), pq, mock(DeepSeekSession.class), mock(PowerShellExecutor.class), new Config(), wm); }
+    private static AutomationLoop newLoopWithQueue(PromptQueue pq) { WindowManager wm = mock(WindowManager.class); when(wm.hwnd()).thenReturn(null); return new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class), mock(StatusMarker.class), pq, mock(QwenSession.class), mock(PowerShellExecutor.class), new Config(), wm); }
 
     private static boolean invokeTryConsume(AutomationLoop loop, String role, String trigger, String expl) throws Exception { Method m = AutomationLoop.class.getDeclaredMethod("tryConsumePendingOverMarker", String.class, String.class, String.class); m.setAccessible(true); return (Boolean) m.invoke(loop, role, trigger, expl); }
 

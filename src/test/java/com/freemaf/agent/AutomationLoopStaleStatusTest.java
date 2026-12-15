@@ -15,7 +15,7 @@ class AutomationLoopStaleStatusTest {
 
     private static AutomationLoop newLoop(StatusMarker sm) {
         WindowManager wm = mock(WindowManager.class); when(wm.hwnd()).thenReturn(null);
-        return new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class), sm, mock(PromptQueue.class), mock(DeepSeekSession.class), mock(PowerShellExecutor.class), new Config(), wm);
+        return new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class), sm, mock(PromptQueue.class), mock(QwenSession.class), mock(PowerShellExecutor.class), new Config(), wm);
     }
 
     private static void safeSetState(AutomationLoop loop, StatusMarker.State s) throws Exception {

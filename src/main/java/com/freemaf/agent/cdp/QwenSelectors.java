@@ -1,13 +1,13 @@
 package com.freemaf.agent.cdp;
 /**
  * Hard-coded Qwen Chat DOM selectors. Calibration is not used in the CDP path.
- * The class name stays DeepSeekSelectors until the mechanical rename in step 1.7.
+ * The class name stays QwenSelectors until the mechanical rename in step 1.7.
  * All selectors are language-agnostic: chat.qwen.ai aria-labels are localized.
  * Verified live on 2026-12-14 against the logged-in TEST profile in the wide desktop layout.
  */
-public final class DeepSeekSelectors {
+public final class QwenSelectors {
 
-    private DeepSeekSelectors() {}
+    private QwenSelectors() {}
 
     /** Message composer textarea. Never the Monaco decoy textarea.inputarea / .ime-text-area. */
     public static final String INPUT = "textarea.message-input-textarea";
@@ -21,8 +21,14 @@ public final class DeepSeekSelectors {
     /** Code block inside an assistant answer. DOM text is polluted and virtualized; not a copy source. */
     public static final String CODE_BLOCK = "pre.qwen-markdown-code";
 
-    /** Class token shared by the per-block Copy and Download header actions; disambiguation lands in 1.5. */
+    /** Container div class of the code-block header; NOT the Copy/Download button token. */
     public static final String CODE_HEADER_TOKEN = "qwen-markdown-code-header";
+
+    /** Candidate Copy/Download header action buttons; icon id is the discriminator (measured 1.5.2). */
+    public static final String CODE_COPY_BUTTON = "button.qwen-markdown-code-header-action-item";
+
+    /** Structural Copy discriminator: svg use id. Download is #qwpcicon-download. */
+    public static final String CODE_COPY_ICON = "#qwpcicon-copy";
 
     /** Send button. Rendered only while the composer is non-empty. */
     public static final String SEND_BUTTON = "button.send-button";
@@ -53,6 +59,27 @@ public final class DeepSeekSelectors {
 
     /** Sibling variant counter text (1/2, 2/2). */
     public static final String SIBLINGS_TEXT = "[class*=qwen-chat-ui-packages-siblings-text]";
+
+    /** Model picker trigger candidates; first with non-empty text and non-zero width wins. */
+    public static final String MODEL_TRIGGER = "[class*=wms-trigger]";
+
+    /** Model picker option rows. Standard ARIA role only; localized labels are never used. */
+    public static final String MODEL_OPTION = "[role=option]";
+
+    /** Class token of the model name text; the trusted click targets its centre, not the row. */
+    public static final String MODEL_OPTION_NAME = "wms-list__name-text";
+
+    /** Selected-option modifier, read right after the pick without reopening the picker. */
+    public static final String MODEL_SELECTED_TOKEN = "--selected";
+
+    /** Target model at session open (D29). The generation-16 switch is S2.4. */
+    public static final String MODEL_NAME_QWEN4_MAX = "Qwen4-Max";
+
+    /** Sidebar fixed-list item count; part of the hydration-stability signal (1.4.1 iter9). */
+    public static final String SIDEBAR_ITEM = "div.sidebar-entry-fixed-list__item";
+
+    /** History link count; part of the hydration-stability signal (1.4.1 iter9). */
+    public static final String HISTORY_LINK = "a.chat-item-drag-link";
 
     /** File input for DOM.setFileInputFiles. Qwen verification is step 1.6. */
     public static final String FILE_INPUT = "input[type='file']";

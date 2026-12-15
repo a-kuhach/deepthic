@@ -18,18 +18,18 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * S2.2 / AUD-51: CdpDeepSeek.sendMessage must reject null/blank prompts loudly
+ * S2.2 / AUD-51: CdpQwen.sendMessage must reject null/blank prompts loudly
  * instead of silently dispatching an empty message.
  * S1 chunk1 step 1.3.2: the send action is a button.send-button click, never an Enter key dispatch.
  */
-class CdpDeepSeekSendMessageTest {
+class CdpQwenSendMessageTest {
 
     private static final ObjectMapper M = new ObjectMapper();
 
-    private CdpDeepSeek dsWithTab(TabSession tab) throws Exception {
+    private CdpQwen dsWithTab(TabSession tab) throws Exception {
         CdpSession session = mock(CdpSession.class);
-        CdpDeepSeek ds = new CdpDeepSeek(session, null);
-        Field f = CdpDeepSeek.class.getDeclaredField("activeTab");
+        CdpQwen ds = new CdpQwen(session, null);
+        Field f = CdpQwen.class.getDeclaredField("activeTab");
         f.setAccessible(true);
         f.set(ds, tab);
         return ds;
@@ -45,13 +45,13 @@ class CdpDeepSeekSendMessageTest {
 
     @Test
     void nullPromptIsRejected() throws Exception {
-        CdpDeepSeek ds = dsWithTab(mock(TabSession.class));
+        CdpQwen ds = dsWithTab(mock(TabSession.class));
         assertThrows(IllegalArgumentException.class, () -> ds.sendMessage(null));
     }
 
     @Test
     void blankPromptIsRejected() throws Exception {
-        CdpDeepSeek ds = dsWithTab(mock(TabSession.class));
+        CdpQwen ds = dsWithTab(mock(TabSession.class));
         assertThrows(IllegalArgumentException.class, () -> ds.sendMessage(""));
         assertThrows(IllegalArgumentException.class, () -> ds.sendMessage("   "));
         assertThrows(IllegalArgumentException.class, () -> ds.sendMessage("\t\n  "));
@@ -61,7 +61,7 @@ class CdpDeepSeekSendMessageTest {
     void validPromptDoesNotFireGuard() throws Exception {
         TabSession tab = mock(TabSession.class);
         when(tab.send(eq("Runtime.evaluate"), any())).thenReturn(nestedValue(""));
-        CdpDeepSeek ds = dsWithTab(tab);
+        CdpQwen ds = dsWithTab(tab);
         try {
             ds.sendMessage("hello world");
         } catch (IllegalArgumentException iae) {
@@ -89,7 +89,7 @@ class CdpDeepSeekSendMessageTest {
             }
             return nestedValue("");
         });
-        CdpDeepSeek ds = dsWithTab(tab);
+        CdpQwen ds = dsWithTab(tab);
         ds.sendMessage("hello");
         assertTrue(sawSendButton.get(), "send must click button.send-button");
         verify(tab, never()).send(eq("Input.dispatchKeyEvent"), any());

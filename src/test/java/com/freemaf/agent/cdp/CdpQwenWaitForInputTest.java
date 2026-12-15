@@ -16,14 +16,14 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-class CdpDeepSeekWaitForInputTest {
+class CdpQwenWaitForInputTest {
 
     private static final ObjectMapper M = new ObjectMapper();
 
-    private CdpDeepSeek dsWithTab(TabSession tab) throws Exception {
+    private CdpQwen dsWithTab(TabSession tab) throws Exception {
         CdpSession session = mock(CdpSession.class);
-        CdpDeepSeek ds = new CdpDeepSeek(session, null);
-        Field f = CdpDeepSeek.class.getDeclaredField("activeTab");
+        CdpQwen ds = new CdpQwen(session, null);
+        Field f = CdpQwen.class.getDeclaredField("activeTab");
         f.setAccessible(true);
         f.set(ds, tab);
         return ds;
@@ -50,7 +50,7 @@ class CdpDeepSeekWaitForInputTest {
         dsWithTab(tab).waitForInput(2000L);
         String expr = firstExpr.get();
         assertTrue(expr != null && expr.contains("textarea.message-input-textarea"), "must query the Qwen composer: " + expr);
-        assertFalse(expr.contains("textarea[name=search]"), "legacy DeepSeek composer selector must be gone: " + expr);
+        assertFalse(expr.contains("textarea[name=search]"), "legacy composer selector must be gone: " + expr);
     }
 
     @Test
@@ -65,7 +65,6 @@ class CdpDeepSeekWaitForInputTest {
         assertTrue(msg.contains("hasAnswer="), "message should contain hasAnswer=, got: " + msg);
         assertTrue(msg.contains("bodyLen="), "message should contain bodyLen=, got: " + msg);
         assertFalse(msg.contains("hasMarkdown"), "legacy hasMarkdown diagnostic must be gone: " + msg);
-        assertFalse(msg.contains("CloudFront"), "DeepSeek-specific advice must be gone: " + msg);
-        assertFalse(msg.contains("deepseek"), "DeepSeek-specific advice must be gone: " + msg);
+        assertFalse(msg.contains("CloudFront"), "legacy-specific advice must be gone: " + msg);
     }
 }

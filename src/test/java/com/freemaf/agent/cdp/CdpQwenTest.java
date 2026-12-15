@@ -30,8 +30,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 
 
-@Disabled("Requires live DeepSeek session with fresh chat; excluded from automated suite")
-class CdpDeepSeekTest {
+@Disabled("Requires live Qwen session with fresh chat; excluded from automated suite")
+class CdpQwenTest {
 
 
 
@@ -45,7 +45,7 @@ class CdpDeepSeekTest {
 
     private static CdpSession session;
 
-    private static CdpDeepSeek deepSeek;
+    private static CdpQwen qwen;
 
     private static Throwable startupError;
 
@@ -91,9 +91,9 @@ class CdpDeepSeekTest {
 
             session = new CdpSession(PORT);
 
-            deepSeek = new CdpDeepSeek(session, new LoginFallbackHandler(PORT, PROFILE));
+            qwen = new CdpQwen(session, new LoginFallbackHandler(PORT, PROFILE));
 
-            deepSeek.open();
+            qwen.open();
 
             Thread.sleep(1000L); // FIX35: was 3000L
 
@@ -123,7 +123,7 @@ class CdpDeepSeekTest {
 
         try {
 
-            if (deepSeek != null) deepSeek.closeActiveTab();
+            if (qwen != null) qwen.closeActiveTab();
 
         } catch (Exception ignored) {
 
@@ -153,9 +153,9 @@ class CdpDeepSeekTest {
 
         assumeTrue(startupError == null, "startup failed: " + startupError);
 
-        boolean ok = deepSeek.checkLoggedIn();
+        boolean ok = qwen.checkLoggedIn();
 
-        assumeTrue(ok, "profile has no active DeepSeek session; skipping integration check");
+        assumeTrue(ok, "profile has no active Qwen session; skipping integration check");
 
         assertTrue(ok);
 
@@ -169,11 +169,11 @@ class CdpDeepSeekTest {
 
         assumeTrue(startupError == null, "startup failed: " + startupError);
 
-        assumeTrue(deepSeek.checkLoggedIn(), "no DeepSeek session; skipping navigate test");
+        assumeTrue(qwen.checkLoggedIn(), "no Qwen session; skipping navigate test");
 
-        assertDoesNotThrow(() -> deepSeek.navigate("https://chat.qwen.ai/"));
+        assertDoesNotThrow(() -> qwen.navigate("https://chat.qwen.ai/"));
 
-        assertDoesNotThrow(() -> deepSeek.waitForInput(10_000L));
+        assertDoesNotThrow(() -> qwen.waitForInput(10_000L));
 
     }
 
@@ -185,15 +185,15 @@ class CdpDeepSeekTest {
 
         assumeTrue(startupError == null, "startup failed: " + startupError);
 
-        assumeTrue(deepSeek.checkLoggedIn(), "no DeepSeek session; skipping send test");
+        assumeTrue(qwen.checkLoggedIn(), "no Qwen session; skipping send test");
 
         try {
 
-            deepSeek.waitForInput(10_000L);
+            qwen.waitForInput(10_000L);
 
-            deepSeek.sendMessage("Write a PowerShell script that outputs exactly: PING");
+            qwen.sendMessage("Write a PowerShell script that outputs exactly: PING");
 
-            String response = deepSeek.waitForResponse(60_000L);
+            String response = qwen.waitForResponse(60_000L);
 
             assertNotNull(response);
 
@@ -217,13 +217,13 @@ class CdpDeepSeekTest {
 
         assumeTrue(startupError == null, "startup failed: " + startupError);
 
-        CdpTabInfo info = deepSeek.activeTabInfo();
+        CdpTabInfo info = qwen.activeTabInfo();
 
         assumeTrue(info != null && !info.id().isEmpty(), "no active tab; skipping");
 
         String id = info.id();
 
-        deepSeek.closeActiveTab();
+        qwen.closeActiveTab();
 
         long deadline = System.currentTimeMillis() + 3000L;
 
@@ -267,17 +267,17 @@ class CdpDeepSeekTest {
 
         assumeTrue(attachFilePath != null, "no temp attach file");
 
-        assumeTrue(deepSeek.checkLoggedIn(), "no DeepSeek session; skipping attach test");
+        assumeTrue(qwen.checkLoggedIn(), "no Qwen session; skipping attach test");
 
         try {
 
-            deepSeek.waitForInput(10_000L);
+            qwen.waitForInput(10_000L);
 
-            deepSeek.attachFile(attachFilePath);
+            qwen.attachFile(attachFilePath);
 
-            String count = deepSeek.evaluate(
+            String count = qwen.evaluate(
 
-                    "String(document.querySelectorAll(\"" + DeepSeekSelectors.ATTACHMENT_NODE + "\").length)");
+                    "String(document.querySelectorAll(\"" + QwenSelectors.ATTACHMENT_NODE + "\").length)");
 
             long n = 0L;
 

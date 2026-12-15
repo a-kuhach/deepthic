@@ -40,7 +40,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 
-@Disabled("Requires live DeepSeek session with fresh chat; excluded from automated suite")
+@Disabled("Requires live Qwen session with fresh chat; excluded from automated suite")
 class CdpBootstrapTest {
 
 
@@ -73,13 +73,13 @@ class CdpBootstrapTest {
 
         CdpSession probe = null;
 
-        CdpDeepSeek ds = null;
+        CdpQwen ds = null;
 
         try {
 
             probe = new CdpSession(port);
 
-            ds = new CdpDeepSeek(probe, null);
+            ds = new CdpQwen(probe, null);
 
             ds.open();
 
@@ -149,9 +149,9 @@ class CdpBootstrapTest {
 
     void openExecutorOpensTabAndWaitsInput() throws Exception {
 
-        assumeTrue(sessionAvailable, "No live DeepSeek session in persistent profile; skipping");
+        assumeTrue(sessionAvailable, "No live Qwen session in persistent profile; skipping");
 
-        CdpDeepSeek ex = bootstrap.openExecutor();
+        CdpQwen ex = bootstrap.openExecutor();
 
         assertNotNull(ex);
 
@@ -169,9 +169,9 @@ class CdpBootstrapTest {
 
     void closeExecutorRemovesTab() throws Exception {
 
-        assumeTrue(sessionAvailable, "No live DeepSeek session in persistent profile; skipping");
+        assumeTrue(sessionAvailable, "No live Qwen session in persistent profile; skipping");
 
-        CdpDeepSeek ex = bootstrap.executor();
+        CdpQwen ex = bootstrap.executor();
 
         String id = ex == null || ex.activeTabInfo() == null ? "" : ex.activeTabInfo().id();
 
@@ -195,7 +195,7 @@ class CdpBootstrapTest {
 
     void openReviewerTwiceClosesPrevious() throws Exception {
 
-        assumeTrue(sessionAvailable, "No live DeepSeek session; skipping");
+        assumeTrue(sessionAvailable, "No live Qwen session; skipping");
 
         bootstrap.openReviewer();
 
@@ -225,7 +225,7 @@ class CdpBootstrapTest {
 
     void closeReviewerRemovesTab() throws Exception {
 
-        assumeTrue(sessionAvailable, "No live DeepSeek session; skipping");
+        assumeTrue(sessionAvailable, "No live Qwen session; skipping");
 
         if (bootstrap.reviewer() == null) bootstrap.openReviewer();
 
@@ -253,7 +253,7 @@ class CdpBootstrapTest {
 
     void activateTabSwitchesActive() throws Exception {
 
-        assumeTrue(sessionAvailable, "No live DeepSeek session; skipping");
+        assumeTrue(sessionAvailable, "No live Qwen session; skipping");
 
         bootstrap.openExecutor();
 
@@ -277,7 +277,7 @@ class CdpBootstrapTest {
 
     void stopClosesAllTabs() throws Exception {
 
-        assumeTrue(sessionAvailable, "No live DeepSeek session; skipping");
+        assumeTrue(sessionAvailable, "No live Qwen session; skipping");
 
         bootstrap.openExecutor();
 
@@ -289,17 +289,17 @@ class CdpBootstrapTest {
 
         List<CdpTabInfo> remaining = http.list();
 
-        int deepseekCount = 0;
+        int qwenCount = 0;
 
         for (CdpTabInfo t : remaining) {
 
             String url = t.url() == null ? "" : t.url();
 
-            if (url.contains("qwen.ai")) deepseekCount++;
+            if (url.contains("qwen.ai")) qwenCount++;
 
         }
 
-        assertEquals(0, deepseekCount, "qwen tabs remained after stop()");
+        assertEquals(0, qwenCount, "qwen tabs remained after stop()");
 
         bootstrap = null;
 

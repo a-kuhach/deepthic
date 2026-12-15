@@ -18,6 +18,14 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.awt.Toolkit;
+import java.awt.datatransfer.Clipboard;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
+import static org.mockito.ArgumentMatchers.any;
 
 class ClipboardServiceTest {
 
@@ -129,4 +137,32 @@ class ClipboardServiceTest {
 
     }
 
+
+    @Test
+    void clipboardLockSerializesSecondInstance() throws Exception {
+        Clipboard clipboard = mock(Clipboard.class);
+        CountDownLatch aboutToLock = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(1);
+        ClipboardService.CLIPBOARD_LOCK.lock();
+        try {
+            Thread t2 = new Thread(() -> {
+                try (var tk = mockStatic(Toolkit.class)) {
+                    Toolkit toolkit = mock(Toolkit.class);
+                    tk.when(Toolkit::getDefaultToolkit).thenReturn(toolkit);
+                    org.mockito.Mockito.when(toolkit.getSystemClipboard()).thenReturn(clipboard);
+                    aboutToLock.countDown();
+                    new ClipboardService().setText("second-instance");
+                    done.countDown();
+                }
+            });
+            t2.start();
+            assertTrue(aboutToLock.await(2, TimeUnit.SECONDS));
+            assertTrue(t2.isAlive(), "second instance must block while the lock is held");
+            assertEquals(1, done.getCount());
+        } finally {
+            ClipboardService.CLIPBOARD_LOCK.unlock();
+        }
+        assertTrue(done.await(5, TimeUnit.SECONDS), "second instance proceeds after release");
+        verify(clipboard, org.mockito.Mockito.atLeastOnce()).setContents(any(), any());
+    }
 }

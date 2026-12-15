@@ -1,0 +1,306 @@
+
+package com.freemaf.agent.cdp;
+
+
+
+import com.freemaf.agent.ClipboardService;
+
+import com.freemaf.agent.Config;
+
+import com.freemaf.agent.QwenSession;
+
+import com.freemaf.agent.InputSimulator;
+
+import com.freemaf.agent.PixelColorService;
+
+import com.freemaf.agent.WindowManager;
+
+import org.junit.jupiter.api.Test;
+
+import org.mockito.Mockito;
+
+
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import static org.mockito.Mockito.verify;
+
+import static org.mockito.Mockito.verifyNoInteractions;
+
+import static org.mockito.Mockito.when;
+
+
+
+class QwenSessionCdpModeTest {
+
+
+
+    @Test
+
+    void cdpModeSendPromptCallsSendMessage() throws Exception {
+
+        Config config = Mockito.mock(Config.class);
+
+        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
+
+        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
+
+        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
+
+        WindowManager windowManager = Mockito.mock(WindowManager.class);
+
+        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
+
+        CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
+
+
+
+        when(cdpBootstrap.executor()).thenReturn(cdpQwen);
+
+
+
+        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
+
+                pixelColorService, windowManager, cdpBootstrap);
+
+        session.sendPrompt("hello");
+
+        verify(cdpQwen).sendMessage("hello");
+
+        verifyNoInteractions(inputSimulator);
+
+    }
+
+
+
+    @Test
+
+    void legacyModeSendPromptUsesInputSimulator() throws Exception {
+
+        Config config = Mockito.mock(Config.class);
+
+        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
+
+        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
+
+        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
+
+        WindowManager windowManager = Mockito.mock(WindowManager.class);
+
+
+
+        when(windowManager.isWindowValid()).thenReturn(true);
+
+        when(windowManager.validateWindowRect()).thenReturn(true);
+
+
+
+        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
+
+                pixelColorService, windowManager);
+
+        session.sendPrompt("hello");
+
+        verify(inputSimulator).typeTextViaClipboard("hello");
+
+    }
+
+
+
+    @Test
+
+    void isCdpModeReflectsBootstrap() {
+
+        Config config = Mockito.mock(Config.class);
+
+        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
+
+        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
+
+        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
+
+        WindowManager windowManager = Mockito.mock(WindowManager.class);
+
+        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
+
+
+
+        QwenSession withCdp = new QwenSession(config, inputSimulator, clipboardService,
+
+                pixelColorService, windowManager, cdpBootstrap);
+
+        QwenSession legacy = new QwenSession(config, inputSimulator, clipboardService,
+
+                pixelColorService, windowManager);
+
+        assertTrue(withCdp.isCdpMode());
+
+        assertFalse(legacy.isCdpMode());
+
+    }
+
+
+
+    @Test
+
+    void setCdpBootstrapFlipsMode() {
+
+        Config config = Mockito.mock(Config.class);
+
+        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
+
+        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
+
+        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
+
+        WindowManager windowManager = Mockito.mock(WindowManager.class);
+
+        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
+
+
+
+        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
+
+                pixelColorService, windowManager);
+
+        assertFalse(session.isCdpMode());
+
+        session.setCdpBootstrap(cdpBootstrap);
+
+        assertTrue(session.isCdpMode());
+
+    }
+
+
+
+
+    @Test
+
+    void sendPromptWithFilesCallsAttachFileForEach() throws Exception {
+
+        Config config = Mockito.mock(Config.class);
+
+        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
+
+        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
+
+        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
+
+        WindowManager windowManager = Mockito.mock(WindowManager.class);
+
+        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
+
+        CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
+
+
+
+        when(cdpBootstrap.executor()).thenReturn(cdpQwen);
+
+
+
+        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
+
+                pixelColorService, windowManager, cdpBootstrap);
+
+
+
+        java.io.File f1 = java.io.File.createTempFile("s5a", ".txt");
+
+        java.io.File f2 = java.io.File.createTempFile("s5b", ".txt");
+
+        try {
+
+            session.sendPrompt("hello", java.util.List.of(f1, f2));
+
+            org.mockito.InOrder inOrder = Mockito.inOrder(cdpQwen);
+
+            inOrder.verify(cdpQwen).attachFile(f1.toPath());
+
+            inOrder.verify(cdpQwen).attachFile(f2.toPath());
+
+            inOrder.verify(cdpQwen).sendMessage("hello");
+
+        } finally {
+
+            f1.delete();
+
+            f2.delete();
+
+        }
+
+    }
+
+
+
+    @Test
+
+    void getValidResponseRegeneratesOnInvalidResponse() throws Exception {
+
+        Config config = Mockito.mock(Config.class);
+
+        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
+
+        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
+
+        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
+
+        WindowManager windowManager = Mockito.mock(WindowManager.class);
+
+        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
+
+        CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
+
+
+
+        when(cdpBootstrap.executor()).thenReturn(cdpQwen);
+
+        String invalid = "garbage";
+
+        String valid = "[EXECUTOR]" + System.lineSeparator()
+                + "Write-Output \"USER_MSG: ok\"";
+
+        when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
+
+                .thenReturn(invalid, valid);
+
+        when(cdpQwen.clickRegenerate()).thenReturn(true);
+
+
+
+        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
+
+                pixelColorService, windowManager, cdpBootstrap);
+
+        com.freemaf.agent.AgentResponse resp = session.getValidResponse("task");
+
+        org.junit.jupiter.api.Assertions.assertNotNull(resp);
+
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).sendMessage("task");
+
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).clickRegenerate();
+
+        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
+
+    }
+
+
+    @Test
+    void getValidResponseUsesGenerationTimeoutMs() throws Exception {
+        Config config = Mockito.mock(Config.class);
+        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
+        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
+        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
+        WindowManager windowManager = Mockito.mock(WindowManager.class);
+        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
+        CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
+        when(cdpBootstrap.executor()).thenReturn(cdpQwen);
+        when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.eq(com.freemaf.agent.AgentConstants.GENERATION_TIMEOUT_MS)))
+                .thenReturn("Write-Output \"USER_MSG: ok\"");
+        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
+                pixelColorService, windowManager, cdpBootstrap);
+        session.getValidResponse("task");
+        org.mockito.Mockito.verify(cdpQwen).waitForResponse(com.freemaf.agent.AgentConstants.GENERATION_TIMEOUT_MS);
+    }
+}

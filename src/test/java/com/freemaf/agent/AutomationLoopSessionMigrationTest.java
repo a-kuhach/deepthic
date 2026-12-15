@@ -64,7 +64,7 @@ class AutomationLoopSessionMigrationTest {
                 mock(ConsolePanel.class),
                 mock(StatusMarker.class),
                 mock(PromptQueue.class),
-                mock(DeepSeekSession.class),
+                mock(QwenSession.class),
                 mock(PowerShellExecutor.class),
                 c,
                 mockWindowManager());

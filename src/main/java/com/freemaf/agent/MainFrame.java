@@ -129,7 +129,7 @@ public final class MainFrame extends JFrame implements WindowRecoveryHandler {
 
     private final WindowManager windowManager;
 
-    private final DeepSeekSession deepSeekSession;
+    private final QwenSession qwenSession;
 
     private final PowerShellExecutor powerShellExecutor;
 
@@ -187,14 +187,14 @@ public final class MainFrame extends JFrame implements WindowRecoveryHandler {
 
         this.inputSimulator.setPixelColorService(this.pixelColorService);
 
-        this.deepSeekSession = new DeepSeekSession(config, inputSimulator, clipboardService, pixelColorService, windowManager);
+        this.qwenSession = new QwenSession(config, inputSimulator, clipboardService, pixelColorService, windowManager);
 
-        this.deepSeekSession.setDebugSink(this::appendDebug);
+        this.qwenSession.setDebugSink(this::appendDebug);
 
-        this.deepSeekSession.setWindowRecoveryHandler(this);
+        this.qwenSession.setWindowRecoveryHandler(this);
         this.cdpBootstrap = config.isCdpEnabled() ? new com.freemaf.agent.cdp.CdpBootstrap(config) : null;
         if (this.cdpBootstrap != null) {
-            this.deepSeekSession.setCdpBootstrap(this.cdpBootstrap);
+            this.qwenSession.setCdpBootstrap(this.cdpBootstrap);
             this.cdpBootstrap.setStatusSink(this::appendSystem);
             AppLogger.info("MainFrame: CDP mode enabled");
         }
@@ -206,7 +206,7 @@ public final class MainFrame extends JFrame implements WindowRecoveryHandler {
         this.hotkeyListener = new GlobalHotkeyListener(this::stopAction);
 
         this.inputSimulator.setSpeedMode(SpeedMode.fromName(config.get("speed.mode", "INSTANT")));
-        this.deepSeekSession.setSpeedMode(SpeedMode.fromName(config.get("speed.mode", "INSTANT")));
+        this.qwenSession.setSpeedMode(SpeedMode.fromName(config.get("speed.mode", "INSTANT")));
 
         this.inputSimulator.setWaitRetryCallback(reason -> {
 
@@ -607,7 +607,7 @@ public final class MainFrame extends JFrame implements WindowRecoveryHandler {
             SpeedMode next = inputSimulator.getSpeedMode().next();
 
             inputSimulator.setSpeedMode(next);
-            deepSeekSession.setSpeedMode(next);
+            qwenSession.setSpeedMode(next);
 
             updateSpeedButtonText(speedButton);
 
@@ -1554,7 +1554,7 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
 
             AutomationLoop loop = new AutomationLoop(chatConsole, psConsolePanel, statusMarkerProxy(), promptQueue,
 
-                    deepSeekSession, powerShellExecutor, config, windowManager, cdpBootstrap);
+                    qwenSession, powerShellExecutor, config, windowManager, cdpBootstrap);
 
             loop.setCurrentLoopSupplier(() -> this.currentLoop);
 
@@ -1788,7 +1788,7 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
 
             AutomationLoop loop = new AutomationLoop(chatConsole, psConsolePanel, statusMarkerProxy(), promptQueue,
 
-                    deepSeekSession, powerShellExecutor, config, windowManager, cdpBootstrap);
+                    qwenSession, powerShellExecutor, config, windowManager, cdpBootstrap);
 
             loop.setCurrentLoopSupplier(() -> this.currentLoop);
 

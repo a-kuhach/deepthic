@@ -36,7 +36,7 @@ public final class AutomationLoop implements Runnable {
 
     private final PromptQueue promptQueue;
 
-    private final DeepSeekSession deepSeekSession;
+    private final QwenSession qwenSession;
 
     private final PowerShellExecutor powerShellExecutor;
 
@@ -87,13 +87,13 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
                           StatusMarker statusMarker, PromptQueue promptQueue,
 
 
-                          DeepSeekSession deepSeekSession, PowerShellExecutor powerShellExecutor,
+                          QwenSession qwenSession, PowerShellExecutor powerShellExecutor,
 
 
                           Config config, WindowManager windowManager) {
 
 
-        this(chatConsole, psConsolePanel, statusMarker, promptQueue, deepSeekSession,
+        this(chatConsole, psConsolePanel, statusMarker, promptQueue, qwenSession,
 
 
              powerShellExecutor, config, windowManager, null);
@@ -111,7 +111,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
                           StatusMarker statusMarker, PromptQueue promptQueue,
 
 
-                          DeepSeekSession deepSeekSession, PowerShellExecutor powerShellExecutor,
+                          QwenSession qwenSession, PowerShellExecutor powerShellExecutor,
 
 
                           Config config, WindowManager windowManager,
@@ -133,7 +133,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
         this.promptQueue = promptQueue;
 
-        this.deepSeekSession = deepSeekSession;
+        this.qwenSession = qwenSession;
 
         this.powerShellExecutor = powerShellExecutor;
 
@@ -769,7 +769,7 @@ config.setExecutorMessageCount(0L);
 
         appendSystem("Opening new Chrome window for review role...");
 
-        WindowInfo win = deepSeekSession.openNewWindow(excludes);
+        WindowInfo win = qwenSession.openNewWindow(excludes);
 
         reviewerHwnd = win.hwnd();
 
@@ -882,7 +882,7 @@ config.setExecutorMessageCount(0L);
 
                         // message + format reminder BEFORE ContextPackager; otherwise the
 
-                        // resulting prompt exceeds CdpDeepSeek.SAFE_CAP and loses the task tail.
+                        // resulting prompt exceeds CdpQwen.SAFE_CAP and loses the task tail.
 
                         String __minRules = SystemInstructionProvider.getMinimalFormatRules();
 
@@ -951,9 +951,9 @@ config.setExecutorMessageCount(0L);
                         + ") length=" + prompt.length());
 
                 prompt = injectMigrationWarningIfNeeded(prompt);
-                deepSeekSession.setAwaitingMigrationConfirm(awaitingMigrationConfirm);
-                deepSeekSession.setUseReviewer(activeReviewerRole != null);
-                AgentResponse response = deepSeekSession.getValidResponse(prompt, incomingFiles);
+                qwenSession.setAwaitingMigrationConfirm(awaitingMigrationConfirm);
+                qwenSession.setUseReviewer(activeReviewerRole != null);
+                AgentResponse response = qwenSession.getValidResponse(prompt, incomingFiles);
                 applyMigrationWarningDelivery(true);
 
                 String responseRole = response.role();
