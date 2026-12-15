@@ -1,7 +1,7 @@
 package com.freemaf.agent.cdp;
 /**
  * Hard-coded Qwen Chat DOM selectors. Calibration is not used in the CDP path.
- * The class name stays QwenSelectors until the mechanical rename in step 1.7.
+ * Mechanical rename to Qwen completed in step 1.7 (chunk 2).
  * All selectors are language-agnostic: chat.qwen.ai aria-labels are localized.
  * Verified live on 2026-12-14 against the logged-in TEST profile in the wide desktop layout.
  */
@@ -81,12 +81,12 @@ public final class QwenSelectors {
     /** History link count; part of the hydration-stability signal (1.4.1 iter9). */
     public static final String HISTORY_LINK = "a.chat-item-drag-link";
 
-    /** File input for DOM.setFileInputFiles. Qwen verification is step 1.6. */
+    /** Idle Qwen file input (input#filesUpload), measured structural reference. */
     public static final String FILE_INPUT = "input[type='file']";
 
-    /** Attach button fallback. Qwen verification is step 1.6. */
-    public static final String ATTACH_BUTTON = "button[aria-label*='attach'], button[aria-label*='\u0444\u0430\u0439\u043b'], button[aria-label*='Attach'], [data-testid='attach-button']";
+    /** Composer mode/attach entry (plus icon), measured structural reference. */
+    public static final String ATTACH_BUTTON = "div.mode-select-open";
 
-    /** Attachment node after upload. Qwen verification is step 1.6. */
-    public static final String ATTACHMENT_NODE = "[data-file-name], [class*='attachment'], [class*='file-item'], [class*='file-card'], [class*='file-preview'], [class*='attach'], [class*='upload'], [data-testid*='file'], [data-testid*='attach'], [class*='image-preview'], [class*='thumbnail']";
+    /** Attachment card rendered after a drag and drop upload; the visibility signal. */
+    public static final String ATTACHMENT_NODE = "div.file-card-list";
 }

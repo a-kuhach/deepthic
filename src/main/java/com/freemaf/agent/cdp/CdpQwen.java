@@ -16,8 +16,6 @@ import java.util.concurrent.TimeoutException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import com.freemaf.agent.AppLogger;
 import com.freemaf.agent.EmergencyStop;
@@ -54,8 +52,7 @@ public final class CdpQwen {
     private static final int STABLE_ITERATIONS_WITH_BTN = 8;
     private static final long ATTACH_POLL_MS = 200L;
     private static final long ATTACH_VISIBLE_TIMEOUT_MS = 20000L;
-    private static final long CHOOSER_TIMEOUT_MS = 3000L;
-    private static final int ATTACH_CLICK_ATTEMPTS = 3;
+    private static final long ATTACH_DROP_READY_TIMEOUT_MS = 15000L;
     // Model picker cadence and per-operation caps (step 1.6.1); every cap is at most 30 s.
     private static final long PICKER_POLL_MS = 150L;
     private static final int MODEL_STABLE_POLLS = 8;
@@ -1966,939 +1963,160 @@ int afterInsertLen = afterInsertText.length();
 
 
     
-public void attachFile(Path path) throws CdpAttachException {
-
+    /**
+     * Attaches a file by replaying a real user drag and drop onto the composer.
+     * Verified live on the logged-in TEST profile: CDP Input.dispatchDragEvent with
+     * dragEnter, dragOver and drop carrying DragData files=[absolute path] at the
+     * composer centre produces the attachment card. The React drop handler is mounted
+     * on an ancestor of the composer only after page hydration; dropping before that
+     * makes the browser open the file in a new tab, so handler presence is an explicit
+     * precondition. No file picker is used. Every model offered by the picker accepts
+     * the drop: attach and the send that followed it were verified live on the default
+     * account model, so the drag path is not gated by the upload menuitem state. The
+     * site can still reject a drop with an error toast; the visibility waiter surfaces
+     * that text instead of waiting out the cap.
+     */
+    public void attachFile(Path path) throws CdpAttachException {
         if (path == null) {
-
             throw new CdpAttachException("validate", "path is null", null);
-
         }
-
         if (!Files.isRegularFile(path)) {
-
             throw new CdpAttachException("validate", "not a regular file: " + path, null);
-
         }
-
         if (activeTab == null) {
-
             throw new CdpAttachException("state", "no active tab", null);
-
         }
-
         String abs = path.toAbsolutePath().toString();
-
         long start = System.currentTimeMillis();
-
         long bytes = -1L;
-
         try { bytes = Files.size(path); } catch (Exception ignored) { }
-
-
-
-        // FIX28: composer blob-img baseline before attach
-
-        String baselineJson = evaluate("String((function(){var t=document.querySelector(" + escapeJs(QwenSelectors.INPUT) + ");if(!t)return '{\"total\":0,\"composer\":0}';function inComposer(el){var p=el;for(var i=0;i<8&&p;i++){if(p.querySelector&&p.querySelector(" + escapeJs(QwenSelectors.INPUT) + "))return true;p=p.parentElement;}return false;}var imgs=document.querySelectorAll('img[src^=\"blob:\"]');var total=imgs.length;var comp=0;for(var k=0;k<imgs.length;k++){if(inComposer(imgs[k]))comp++;}return JSON.stringify({total:total,composer:comp});})())");
-
-
-
-        AppLogger.info("FIX28: baseline blob-img = " + baselineJson);
-
-
-
-        int baselineComposer = 0;
-
+        int baseline = countAttachmentCards();
+        String point = waitForDropPoint();
+        double cx;
+        double cy;
         try {
-
-            com.fasterxml.jackson.databind.JsonNode bj = new com.fasterxml.jackson.databind.ObjectMapper().readTree(baselineJson);
-
-            baselineComposer = bj.path("composer").asInt(0);
-
-        } catch (Exception ignored) { }
-
-
-
-        Integer rootNodeId = nodeIdOfDocument();
-
-        if (rootNodeId == null) {
-
-            throw new CdpAttachException("query-input", "DOM.getDocument returned no root nodeId", null);
-
-        }
-
-        Integer inputNodeId = querySelectorNodeId(rootNodeId, QwenSelectors.FILE_INPUT);
-
-
-
-        int attempts = 0;
-
-        while (inputNodeId == null && attempts < ATTACH_CLICK_ATTEMPTS) {
-
-            attempts++;
-
-            try {
-
-                String rectJson = evaluate("String((function(){var b=document.querySelector('[class*='icon-button'], [class*='paperclip'], button[aria-label*='attach' i], button[aria-label*='file' i]');if(!b)return '' ;var r=b.getBoundingClientRect();return JSON.stringify({x:r.left+r.width/2,y:r.top+r.height/2});})())");
-
-                if (rectJson != null && rectJson.contains("x")) {
-
-                    com.fasterxml.jackson.databind.JsonNode rj = new com.fasterxml.jackson.databind.ObjectMapper().readTree(rectJson);
-
-                    double cx = rj.path("x").asDouble();
-
-                    double cy = rj.path("y").asDouble();
-
-                    Map<String, Object> press = new HashMap<>();
-
-                    press.put("type", "mousePressed");
-
-                    press.put("x", cx);
-
-                    press.put("y", cy);
-
-                    press.put("button", "left");
-
-                    press.put("clickCount", 1);
-
-                    activeTab.send("Input.dispatchMouseEvent", press);
-
-                    Map<String, Object> release = new HashMap<>();
-
-                    release.put("type", "mouseReleased");
-
-                    release.put("x", cx);
-
-                    release.put("y", cy);
-
-                    release.put("button", "left");
-
-                    release.put("clickCount", 1);
-
-                    activeTab.send("Input.dispatchMouseEvent", release);
-
-                    AppLogger.info("CdpQwen.attachFileViaChooser: dispatched CDP mouse click at " + cx + "," + cy);
-
-                } else {
-
-                    AppLogger.warn("CdpQwen.attachFileViaChooser: attach button rect not found, falling back to element.click()");
-
-                    String fix18Result = evaluate("(function(){var i=document.querySelector('input[type=file]');if(!i)return 'no-input';i.click();return 'input-clicked';})()");
-
-                    AppLogger.info("FIX18: input.click() result = " + fix18Result);
-
-                    if (!"input-clicked".equals(fix18Result)) {
-
-                        String cnResult = clickNearInput();
-
-                        AppLogger.info("FIX18: clickNearInput() result = " + cnResult);
-
-                        if ("not-found".equals(cnResult) || "no-input".equals(cnResult)) {
-
-                            String cnResult19 = clickNearInput();
-
-                            AppLogger.info("FIX19: clickNearInput() result = " + cnResult19);
-
-                            if ("not-found".equals(cnResult19) || "no-input".equals(cnResult19)) {
-
-                                String icResult19 = evaluate("(function(){var i=document.querySelector('input[type=file]');if(!i)return 'no-input';i.click();return 'input-clicked';})()");
-
-                                AppLogger.info("FIX19: input.click() result = " + icResult19);
-
-                                if (!"input-clicked".equals(icResult19)) {
-
-                                    clickAttachButton();
-
-                                }
-
-                            }
-
-                        }
-
-                    }
-
-                }
-
-            } catch (Exception mce) {
-
-                AppLogger.warn("CdpQwen.attachFileViaChooser: CDP mouse click failed: " + mce.getMessage());
-
-                clickAttachButton();
-
-            }
-
-            sleep(300L);
-
-            rootNodeId = nodeIdOfDocument();
-
-            if (rootNodeId != null) {
-
-                inputNodeId = querySelectorNodeId(rootNodeId, QwenSelectors.FILE_INPUT);
-
-            }
-
-        }
-
-
-
-        if (inputNodeId == null) {
-
-            attachFileViaChooser(abs, bytes, start);
-
-            return;
-
-        }
-
-
-
-        Map<String, Object> params = new HashMap<>();
-
-        params.put("files", List.of(abs));
-
-        params.put("nodeId", inputNodeId);
-
-        JsonNode resp;
-
-        try {
-
-            resp = activeTab.send("DOM.setFileInputFiles", params);
-
+            com.fasterxml.jackson.databind.JsonNode pj =
+                    new com.fasterxml.jackson.databind.ObjectMapper().readTree(point);
+            cx = pj.path("x").asDouble();
+            cy = pj.path("y").asDouble();
         } catch (Exception e) {
-
-            throw new CdpAttachException("set-files",
-
-                    "DOM.setFileInputFiles exception: " + e.getMessage(), e);
-
+            throw new CdpAttachException("drop-target", "unreadable drop point: " + point, e);
         }
-
-        if (resp == null || resp.get("error") != null) {
-
-            throw new CdpAttachException("set-files",
-
-                    "DOM.setFileInputFiles error: " + resp, null);
-
-        }
-
-
-
-        // FIX110: The call was successful. Do NOT check input.files (React clears it).
-
-        // Just wait for the attachment to appear in the UI.
-
-        AppLogger.info("CdpQwen.attachFile: setFileInputFiles sent, waiting for DOM...");
-
-        try {
-
-            waitForAttachmentVisible(5000L, baselineComposer);
-
-            AppLogger.info("attachFile: file=" + abs + ", bytes=" + bytes + ", elapsed=" + (System.currentTimeMillis() - start) + "ms (dom)");
-
-            return;
-
-        } catch (CdpAttachException e) {
-
-            AppLogger.warn("CdpQwen.attachFile: attachment did not appear after setFileInputFiles, trying DataTransfer fallback");
-
-        }
-
-
-
-        attachFileViaFallbacks(path, baselineComposer);
-
-        long elapsedDt = System.currentTimeMillis() - start;
-
-        AppLogger.info("attachFile: file=" + abs + ", bytes=" + bytes + ", elapsed=" + elapsedDt + "ms (datatransfer-fallback)");
-
-    }
-
-
-
-    private Integer nodeIdOfDocument() {
-
-
-        Map<String, Object> params = new HashMap<>();
-
-        params.put("depth", Integer.valueOf(-1));
-        params.put("pierce", Boolean.TRUE);
-
-        JsonNode resp;
-
-        try {
-
-            resp = activeTab.send("DOM.getDocument", params);
-
-        } catch (Exception e) {
-
-            return null;
-
-        }
-
-        if (resp == null || resp.get("error") != null) return null;
-
-        JsonNode result = resp.get("result");
-
-        if (result == null) return null;
-
-        JsonNode root = result.get("root");
-
-        if (root == null) return null;
-
-        JsonNode nodeId = root.get("nodeId");
-
-        if (nodeId == null || nodeId.isNull()) return null;
-
-        return Integer.valueOf(nodeId.asInt());
-
-    }
-
-
-
-    private Integer querySelectorNodeId(Integer rootNodeId, String selector) {
-
-        Map<String, Object> params = new HashMap<>();
-
-        params.put("nodeId", rootNodeId);
-
-        params.put("selector", selector);
-
-        JsonNode resp;
-
-        try {
-
-            resp = activeTab.send("DOM.querySelector", params);
-
-        } catch (Exception e) {
-
-            return null;
-
-        }
-
-        if (resp == null || resp.get("error") != null) return null;
-
-        JsonNode result = resp.get("result");
-
-        if (result == null) return null;
-
-        JsonNode nodeId = result.get("nodeId");
-
-        if (nodeId == null || nodeId.isNull()) return null;
-
-        int v = nodeId.asInt();
-
-        return v == 0 ? null : Integer.valueOf(v);
-
-    }
-
-
-
-    private void clickAttachButton() {
-
-        String expr = "(function(){var b=document.querySelector(\""
-
-                + escapeJs(QwenSelectors.ATTACH_BUTTON)
-
-                + "\");if(!b)return '';b.focus();b.click();return 'clicked';})()";
-
-        evaluate(expr);
-
-    }
-
-
-
-    private String clickNearInput() {
-
-        String expr =
-
-                "(function(){"
-
-                + "var i=document.querySelector('input[type=file]');if(!i)return 'no-input';"
-
-                + "var p=i.parentElement;"
-
-                + "if(p){"
-
-                + "  var sib=Array.from(p.children).filter(function(e){return e!==i && (e.tagName==='BUTTON'||e.getAttribute('role')==='button'||(e.tagName||'').toUpperCase()==='SVG');});"
-
-                + "  if(sib.length){sib[0].click();return 'clicked-parent-'+sib[0].tagName+'.'+((sib[0].className||'').toString().slice(0,30));}"
-
-                + "}"
-
-                + "var gp=p&&p.parentElement;"
-
-                + "if(gp){"
-
-                + "  var gsib=Array.from(gp.children).filter(function(e){return e!==p && (e.tagName==='BUTTON'||e.getAttribute('role')==='button'||(e.tagName||'').toUpperCase()==='SVG');});"
-
-                + "  if(gsib.length){gsib[0].click();return 'clicked-grandparent-'+gsib[0].tagName+'.'+((gsib[0].className||'').toString().slice(0,30));}"
-
-                + "}"
-
-                + "return 'not-found';"
-
-                + "})()";
-
-        return evaluate(expr);
-
-    }
-
-    private void clickComposerButton() {
-
-        try {
-
-            String rectJson = evaluate("String((function(){var i=document.querySelector('input[type=file]');if(!i)return '';var p=i.parentElement;if(!p)return '';var btn=null;for(var k=0;k<p.children.length;k++){var c=p.children[k];if(c===i)continue;if(c.tagName==='BUTTON'||(c.getAttribute&&c.getAttribute('role')==='button')){btn=c;break;}}if(!btn)return '';var r=btn.getBoundingClientRect();if(r.width===0||r.height===0)return '';return JSON.stringify({x:r.left+r.width/2,y:r.top+r.height/2});})())");
-
-            if (rectJson != null && rectJson.contains("x")) {
-
-                com.fasterxml.jackson.databind.JsonNode rj = new com.fasterxml.jackson.databind.ObjectMapper().readTree(rectJson);
-
-                double cx = rj.path("x").asDouble();
-
-                double cy = rj.path("y").asDouble();
-
-                Map<String, Object> press = new HashMap<>();
-
-                press.put("type", "mousePressed");
-
-                press.put("x", cx); press.put("y", cy);
-
-                press.put("button", "left"); press.put("clickCount", 1);
-
-                activeTab.send("Input.dispatchMouseEvent", press);
-
-                sleep(50L);
-
-                Map<String, Object> release = new HashMap<>();
-
-                release.put("type", "mouseReleased");
-
-                release.put("x", cx); release.put("y", cy);
-
-                release.put("button", "left"); release.put("clickCount", 1);
-
-                activeTab.send("Input.dispatchMouseEvent", release);
-
-                AppLogger.info("FIX20: CDP mouse click on composer button at " + cx + "," + cy);
-
-                return;
-
-            }
-
-            AppLogger.info("FIX20: composer button rect not found");
-
-        } catch (Exception e) {
-
-            AppLogger.warn("FIX20: clickComposerButton mouse failed: " + e.getMessage());
-
-        }
-
-        String cnr = clickNearInput();
-
-        AppLogger.info("FIX20: clickNearInput() = " + cnr);
-
-        if ("not-found".equals(cnr) || "no-input".equals(cnr)) {
-
-            String icr = evaluate("(function(){var i=document.querySelector('input[type=file]');if(!i)return 'no-input';i.click();return 'input-clicked';})()");
-
-            AppLogger.info("FIX20: input.click() = " + icr);
-
-            if (!"input-clicked".equals(icr)) {
-
-                clickAttachButton();
-
-            }
-
-        }
-
-    }
-
-
-
-
-
-
-
-
-    private void waitForAttachmentVisible(long timeoutMs) throws CdpAttachException {
-
-        // Simple length check (used by attachFileViaChooser fallback; keeps backward-compat with existing test).
-
-        long deadline = System.currentTimeMillis() + timeoutMs;
-
-        String expr = "String(document.querySelectorAll(\"" + escapeJs(QwenSelectors.ATTACHMENT_NODE) + "\").length)";
-
-        while (System.currentTimeMillis() < deadline) {
-
-            String v = evaluate(expr);
-
-            try {
-
-                if (v != null && Long.parseLong(v) > 0L) return;
-
-            } catch (NumberFormatException ignored) { }
-
-            sleep(ATTACH_POLL_MS);
-
-        }
-
-        throw new CdpAttachException("wait-upload",
-
-                "attachment did not appear in DOM within " + timeoutMs + " ms", null);
-
-    }
-
-
-
-
-    private void waitForAttachmentVisible(long timeoutMs, int baselineComposer) throws CdpAttachException {
-
-        long startMs = System.currentTimeMillis();
-
-        long deadline = startMs + timeoutMs;
-
-        long lastDiagMs = 0L;
-
-        long lastDumpMs = 0L;
-
-        while (System.currentTimeMillis() < deadline) {
-
-            String json = evaluate("String((function(){var t=document.querySelector(" + escapeJs(QwenSelectors.INPUT) + ");if(!t)return '{\"composerBlob\":-1,\"totalBlob\":-1,\"attachNodes\":-1}';function inComposer(el){var p=el;for(var i=0;i<8&&p;i++){if(p.querySelector&&p.querySelector(" + escapeJs(QwenSelectors.INPUT) + "))return true;p=p.parentElement;}return false;}var imgs=document.querySelectorAll('img[src^=\"blob:\"]');var total=imgs.length;var comp=0;for(var k=0;k<imgs.length;k++){if(inComposer(imgs[k]))comp++;}var an=document.querySelectorAll(\"" + escapeJs(QwenSelectors.ATTACHMENT_NODE) + "\").length;return JSON.stringify({composerBlob:comp,totalBlob:total,attachNodes:an});})())");
-
-            int curComposer = -1;
-
-            try {
-
-                com.fasterxml.jackson.databind.JsonNode j = new com.fasterxml.jackson.databind.ObjectMapper().readTree(json);
-
-                curComposer = j.path("composerBlob").asInt(-1);
-
-            } catch (Exception ignored) { }
-
-            if (curComposer > baselineComposer) {
-
-                AppLogger.info("FIX28: attachment appeared after " + (System.currentTimeMillis() - startMs) + "ms (composerBlob=" + curComposer + " baseline=" + baselineComposer + ")");
-
-                return;
-
-            }
-
-            long now = System.currentTimeMillis();
-
-            if (now - lastDiagMs >= 2000L) {
-
-                lastDiagMs = now;
-
-                AppLogger.info("FIX28: waitForAttachment " + (now - startMs) + "ms json = " + json + " baseline=" + baselineComposer);
-
-            }
-
-            if (now - lastDumpMs >= 6000L) {
-
-                lastDumpMs = now;
-
-                try {
-
-                    String dump = evaluate("JSON.stringify(Array.from(document.querySelectorAll('img[src^=\"blob:\"]')).slice(0,10).map(function(e){var p=e.parentElement;return {cls:(e.className||'').toString().slice(0,40),alt:(e.alt||'').slice(0,20),nw:e.naturalWidth,nh:e.naturalHeight,parentTag:p?p.tagName:'?',parentCls:p?(p.className||'').toString().slice(0,40):'?'};}))");
-
-                    AppLogger.info("FIX28: blob-img dump = " + dump);
-
-                } catch (Exception ignoredDump) { }
-
-            }
-
-            sleep(ATTACH_POLL_MS);
-
-        }
-
-        throw new CdpAttachException("wait-upload",
-
-                "attachment did not appear in DOM within " + timeoutMs + " ms (baseline=" + baselineComposer + ")", null);
-
-    }
-
-
-
-    
-
-private void attachFileViaFallbacks(Path path, int baselineComposer) throws CdpAttachException {
-    // Single method: DataTransfer with change event only. No setter, no DragEvent, no PasteEvent.
-    attachFileViaDataTransfer(path);
-    waitForAttachmentVisible(ATTACH_VISIBLE_TIMEOUT_MS, baselineComposer);
-}
-
-private boolean attachFileViaDragEvent(Path path) {
-
-        try {
-
-            String abs = path.toAbsolutePath().toString();
-
-
-
-            // FIX25: install drop listener for diagnostics
-
-            try {
-
-                evaluate("(function(){window.__dropDiag={count:0,events:[]};if(window.__dropListener){document.removeEventListener('drop',window.__dropListener,true);}window.__dropListener=function(e){window.__dropDiag.count++;var dt=e.dataTransfer;window.__dropDiag.events.push({isTrusted:e.isTrusted,files:dt?dt.files.length:-1,items:dt?dt.items.length:-1,types:dt?Array.from(dt.types):[],target:e.target?(e.target.tagName+'.'+(e.target.className||'').toString().slice(0,40)):'?'});};document.addEventListener('drop',window.__dropListener,true);return 'installed';})()");
-
-            } catch (Exception ignored) { }
-
-
-
-            // FIX25: Playwright-style dragData (empty items, files only)
-
-            Map<String, Object> dragData = new HashMap<>();
-
-            dragData.put("items", List.of());
-
-            dragData.put("files", List.of(abs));
-
-            dragData.put("dragOperationsMask", Integer.valueOf(1));
-
-
-
-            // FIX25: try two drop targets: viewport-center, then input-parent-center
-
-            String[] targets = {"viewport-center", "input-parent"};
-
-            for (String target : targets) {
-
-                String coordJson = target.equals("viewport-center")
-
-                        ? evaluate("JSON.stringify({x:Math.round(window.innerWidth/2),y:Math.round(window.innerHeight/2)})")
-
-                        : evaluate("JSON.stringify((function(){var i=document.querySelector('input[type=file]');if(!i)return null;var p=i.parentElement;if(!p)return null;var r=p.getBoundingClientRect();if(r.width<=0||r.height<=0)return null;return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};})())");
-
-                if (coordJson == null || !coordJson.contains("x")) {
-
-                    AppLogger.info("FIX25: skip " + target + " (no coords)");
-
-                    continue;
-
-                }
-
-                double cx;
-
-                double cy;
-
-                try {
-
-                    com.fasterxml.jackson.databind.JsonNode rj = new com.fasterxml.jackson.databind.ObjectMapper().readTree(coordJson);
-
-                    cx = rj.path("x").asDouble();
-
-                    cy = rj.path("y").asDouble();
-
-                } catch (Exception pe) {
-
-                    AppLogger.warn("FIX25: parse " + target + " coords failed: " + pe.getMessage());
-
-                    continue;
-
-                }
-
-
-
-                AppLogger.info("FIX25: drop attempt " + target + " at " + cx + "," + cy + " (empty-items)");
-
-                for (String phase : new String[]{"dragEnter", "dragOver", "drop"}) {
-
-                    Map<String, Object> params = new HashMap<>();
-
-                    params.put("type", phase);
-
-                    params.put("x", cx);
-
-                    params.put("y", cy);
-
-                    params.put("data", dragData);
-
-                    try {
-
-                        activeTab.send("Input.dispatchDragEvent", params);
-
-                    } catch (Exception pe) {
-
-                        AppLogger.warn("FIX25: " + phase + " failed: " + pe.getMessage());
-
-                    }
-
-                    sleep(80L);
-
-                }
-
-                sleep(500L);
-
-
-
-                String cardsCount = evaluate("String(document.querySelectorAll(\"" + escapeJs(QwenSelectors.ATTACHMENT_NODE) + "\").length)");
-
-                String inputFiles = evaluate("String((function(){var i=document.querySelector('input[type=file]');return i && i.files ? i.files.length : -1;})())");
-
-                AppLogger.info("FIX25: after " + target + " attachNodes=" + cardsCount + " inputFiles=" + inputFiles);
-
-                try {
-
-                    if (Long.parseLong(cardsCount) > 0L) {
-
-                        AppLogger.info("FIX25: SUCCESS via " + target);
-
-                        return true;
-
-                    }
-
-                } catch (NumberFormatException ignored) { }
-
-            }
-
-
-
-            // FIX25: final diagnostic
-
-            try {
-
-                String diag = evaluate("JSON.stringify(window.__dropDiag)");
-
-                AppLogger.info("FIX25: dropDiag = " + diag);
-
-            } catch (Exception ignored) { }
-
-            return false; // FIX27: caller decides based on DOM state
-
-        } catch (Exception e) {
-
-            AppLogger.warn("FIX25: dragEvent failed: " + e.getMessage());
-
-            return false;
-
-        }
-
-    }
-
-
-
-    private void attachFileViaPasteEvent(Path path) {
-
-        try {
-
-            byte[] fileBytes = Files.readAllBytes(path);
-
-            String base64 = java.util.Base64.getEncoder().encodeToString(fileBytes);
-
-            String fileName = path.getFileName().toString();
-
-            String mimeType = java.net.URLConnection.guessContentTypeFromName(fileName);
-
-            if (mimeType == null) mimeType = "application/octet-stream";
-
-            String safeName = fileName.replace("\\", "\\\\").replace("'", "\\'");
-
-            String safeMime = mimeType.replace("'", "\\'");
-
-            StringBuilder js = new StringBuilder();
-
-            js.append("(function(){");
-
-            js.append("var t=document.querySelector(" + escapeJs(QwenSelectors.INPUT) + ");if(!t)return 'no-textarea';");
-
-            js.append("try{");
-
-            js.append("var b64='").append(base64).append("';");
-
-            js.append("var bin=atob(b64);");
-
-            js.append("var bytes=new Uint8Array(bin.length);");
-
-            js.append("for(var k=0;k<bin.length;k++)bytes[k]=bin.charCodeAt(k);");
-
-            js.append("var file=new File([bytes],'").append(safeName).append("',{type:'").append(safeMime).append("'});");
-
-            js.append("var dt=new DataTransfer();");
-
-            js.append("dt.items.add(file);");
-
-            js.append("var ev=new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true});");
-
-            js.append("t.dispatchEvent(ev);");
-
-            js.append("return 'paste-dispatched';");
-
-            js.append("}catch(e){return 'err-'+e.message;}");
-
-            js.append("})()");
-
-            String result = evaluate(js.toString());
-
-            AppLogger.info("FIX27: paste event result = " + result);
-
-        } catch (Exception e) {
-
-            AppLogger.warn("FIX27: paste event failed: " + e.getMessage());
-
-        }
-
-    }
-
-
-
-    private boolean attachFileViaDataTransfer(Path path) {
-        try {
-            byte[] fileBytes = Files.readAllBytes(path);
-            String base64 = java.util.Base64.getEncoder().encodeToString(fileBytes);
-            String fileName = path.getFileName().toString();
-            String mimeType = java.net.URLConnection.guessContentTypeFromName(fileName);
-            if (mimeType == null) mimeType = "application/octet-stream";
-            String safeName = fileName.replace("\\", "\\\\").replace("'", "\\'");
-            String safeMime = mimeType.replace("'", "\\'");
-
-            // Use a synthetic drop event on the composer textarea.
-            // Legacy ComposerAttachments listens for drop, not change.
-            StringBuilder a = new StringBuilder();
-            a.append("(function(){");
-            a.append("var t=document.querySelector(" + escapeJs(QwenSelectors.INPUT) + ");if(!t)return 'no-textarea';");
-            a.append("try{");
-            a.append("var b64='").append(base64).append("';");
-            a.append("var bin=atob(b64);");
-            a.append("var bytes=new Uint8Array(bin.length);");
-            a.append("for(var k=0;k<bin.length;k++)bytes[k]=bin.charCodeAt(k);");
-            a.append("var file=new File([bytes],'").append(safeName).append("',{type:'").append(safeMime).append("'});");
-            a.append("var dt=new DataTransfer();");
-            a.append("dt.items.add(file);");
-            a.append("var ev=new DragEvent('drop',{dataTransfer:dt,bubbles:false,cancelable:true});");
-            a.append("t.dispatchEvent(ev);");
-            a.append("return 'drop-dispatched';");
-            a.append("}catch(e){return 'err-'+e.message;}");
-            a.append("})()");
-
-            String result = evaluate(a.toString());
-            AppLogger.info("FIX103: drop event result = " + result);
-            return true;
-        } catch (Exception e) {
-            AppLogger.warn("FIX103: drop event failed: " + e.getMessage());
-            return false;
-        }
-    }
-
-private void attachFileViaChooser(String abs, long bytes, long start) throws CdpAttachException {
-
-        CompletableFuture<Integer> chooserFuture = new CompletableFuture<>();
-
-        Consumer<JsonNode> handler = node -> {
-
-            try {
-
-                JsonNode params = node.get("params");
-
-                if (params == null) return;
-
-                JsonNode bid = params.get("backendNodeId");
-
-                if (bid == null || bid.isNull()) return;
-
-                chooserFuture.complete(Integer.valueOf(bid.asInt()));
-
-            } catch (Exception ignored) { /* timeout handles the rest */ }
-
-        };
-
-
-
-        boolean interceptEnabled = false;
-        boolean handlerRegistered = false;
-
-        try {
-
-            Map<String, Object> enable = new HashMap<>();
-
-            enable.put("enabled", Boolean.TRUE);
-
-            JsonNode en = activeTab.send("Page.setInterceptFileChooserDialog", enable);
-
-            if (en != null && en.get("error") == null) interceptEnabled = true;
-
-
-
-            activeTab.on("Page.fileChooserOpened", handler);
-            handlerRegistered = true;
-
-
-
-            clickComposerButton();
-
-
-
-            Integer backendNodeId;
-
-            try {
-
-                backendNodeId = chooserFuture.get(CHOOSER_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-
-            } catch (TimeoutException te) {
-
-                throw new CdpAttachException("chooser",
-
-                        "Page.fileChooserOpened not received within " + CHOOSER_TIMEOUT_MS + " ms", te);
-
-            } catch (Exception e) {
-
-                throw new CdpAttachException("chooser",
-
-                        "waiting for file chooser failed: " + e.getMessage(), e);
-
-            }
-
-
-
-            Map<String, Object> set = new HashMap<>();
-
-            set.put("files", List.of(abs));
-
-            set.put("backendNodeId", backendNodeId);
-
+        Map<String, Object> data = new HashMap<>();
+        data.put("items", List.of());
+        data.put("files", List.of(abs));
+        data.put("dragOperationsMask", Integer.valueOf(1));
+        for (String phase : new String[] {"dragEnter", "dragOver", "drop"}) {
+            Map<String, Object> params = new HashMap<>();
+            params.put("type", phase);
+            params.put("x", cx);
+            params.put("y", cy);
+            params.put("data", data);
             JsonNode resp;
-
             try {
-
-                resp = activeTab.send("DOM.setFileInputFiles", set);
-
+                resp = activeTab.send("Input.dispatchDragEvent", params);
             } catch (Exception e) {
-
-                throw new CdpAttachException("set-files",
-
-                        "DOM.setFileInputFiles (chooser) exception: " + e.getMessage(), e);
-
+                throw new CdpAttachException("drag-drop", phase + " failed: " + e.getMessage(), e);
             }
-
             if (resp == null || resp.get("error") != null) {
-
-                throw new CdpAttachException("set-files",
-
-                        "DOM.setFileInputFiles (chooser) error: " + resp, null);
-
+                throw new CdpAttachException("drag-drop", phase + " error: " + resp, null);
             }
-
-            waitForAttachmentVisible(ATTACH_VISIBLE_TIMEOUT_MS);
-
-            long elapsed = System.currentTimeMillis() - start;
-
-            AppLogger.info("attachFile: file=" + abs + ", bytes=" + bytes + ", elapsed=" + elapsed + "ms (chooser)");
-
-        } finally {
-
-            if (handlerRegistered) { try { activeTab.off("Page.fileChooserOpened", handler); } catch (Exception ignored) { /* best effort */ } }
-            if (interceptEnabled) {
-
-                try {
-
-                    Map<String, Object> disable = new HashMap<>();
-
-                    disable.put("enabled", Boolean.FALSE);
-
-                    activeTab.send("Page.setInterceptFileChooserDialog", disable);
-
-                } catch (Exception ignored) { /* best effort */ }
-
-            }
-
         }
-
+        waitForAttachmentVisible(ATTACH_VISIBLE_TIMEOUT_MS, baseline);
+        long elapsed = System.currentTimeMillis() - start;
+        AppLogger.info("attachFile: file=" + abs + ", bytes=" + bytes
+                + ", elapsed=" + elapsed + "ms (drag-drop)");
     }
 
+    /** Counts the attachment cards currently rendered in the composer. */
+    private int countAttachmentCards() {
+        String expr = "String(document.querySelectorAll(\""
+                + escapeJs(QwenSelectors.ATTACHMENT_NODE) + "\").length)";
+        String v = evaluate(expr);
+        if (v == null) return 0;
+        try { return Integer.parseInt(v.trim()); } catch (Exception ignored) { return 0; }
+    }
+
+    /**
+     * Waits until an ancestor of the composer carries the React drop handler, then
+     * returns the composer centre. Without the handler the browser would navigate to
+     * the dropped file instead of attaching it.
+     */
+    private String waitForDropPoint() throws CdpAttachException {
+        long deadline = System.currentTimeMillis() + ATTACH_DROP_READY_TIMEOUT_MS;
+        String[] parts = {
+            "String((function(){try{var t=document.querySelector(\"",
+            escapeJs(QwenSelectors.INPUT),
+            "\");if(!t)return \"\";var p=t;",
+            "for(var i=0;i!==8&&p;i++){var ks=Object.keys(p);var rk=\"\";",
+            "for(var j=0;j!==ks.length;j++){",
+            "if(ks[j].indexOf(\"__reactProps$\")===0){rk=ks[j];break;}}",
+            "if(rk!==\"\"){var pr=p[rk];",
+            "if(typeof pr.onDrop===\"function\"&&typeof pr.onDragOver===\"function\"){",
+            "t.scrollIntoView({block:\"center\"});var r=t.getBoundingClientRect();",
+            "return JSON.stringify({x:r.left+r.width/2,y:r.top+r.height/2});}}",
+            "p=p.parentElement;}return \"\";}catch(e){return \"\";}})())"
+        };
+        String expr = String.join("", parts);
+        while (System.currentTimeMillis() < deadline) {
+            String v = evaluate(expr);
+            if (v != null && v.contains("x")) return v;
+            sleep(ATTACH_POLL_MS);
+        }
+        throw new CdpAttachException("drop-target",
+                "composer drop handler not mounted within "
+                        + ATTACH_DROP_READY_TIMEOUT_MS + " ms", null);
+    }
+
+    /**
+     * Waits until a new attachment card is rendered and its upload indicators are gone.
+     * Send is blocked by the site until the upload finishes, so visibility alone is not
+     * a sufficient precondition for the caller.
+     */
+    private void waitForAttachmentVisible(long timeoutMs, int baseline) throws CdpAttachException {
+        long startMs = System.currentTimeMillis();
+        long deadline = startMs + timeoutMs;
+        String[] parts = {
+            "String((function(){try{var cs=document.querySelectorAll(\"",
+            escapeJs(QwenSelectors.ATTACHMENT_NODE),
+            "\");var load=0;var txt=\"\";",
+            "for(var i=0;i!==cs.length;i++){txt=txt+cs[i].innerText;",
+            "load=load+cs[i].querySelectorAll(",
+            "\"[class*=loading],[class*=progress],[class*=uploading]\").length;}",
+            "var es=document.querySelectorAll(\"[class*=toast-error]\");var et=\"\";",
+            "for(var j=0;j!==es.length;j++){var t=(es[j].innerText||\"\").trim();",
+            "if(t.length!==0){et=t.slice(0,160);break;}}",
+            "return JSON.stringify({cards:cs.length,loading:load,err:es.length,errText:et,",
+            "text:txt.replace(/\\s/g,\"\").slice(0,120)});",
+            "}catch(e){return \"\";}})())"
+        };
+        String expr = String.join("", parts);
+        while (System.currentTimeMillis() < deadline) {
+            String json = evaluate(expr);
+            if (json != null && json.contains("cards")) {
+                try {
+                    com.fasterxml.jackson.databind.JsonNode j =
+                            new com.fasterxml.jackson.databind.ObjectMapper().readTree(json);
+                    if (j.path("err").asInt(0) > 0) {
+                        throw new CdpAttachException("wait-upload",
+                                "site rejected the attachment: "
+                                        + j.path("errText").asText(""), null);
+                    }
+                    int cards = j.path("cards").asInt(0);
+                    int loading = j.path("loading").asInt(-1);
+                    if (cards > baseline && loading == 0) {
+                        AppLogger.info("attachFile: attachment ready after "
+                                + (System.currentTimeMillis() - startMs)
+                                + "ms, cards=" + cards + ", baseline=" + baseline);
+                        return;
+                    }
+                } catch (CdpAttachException ce) {
+                    throw ce;
+                } catch (Exception ignored) { }
+            }
+            sleep(ATTACH_POLL_MS);
+        }
+        throw new CdpAttachException("wait-upload",
+                "attachment not ready within " + timeoutMs + " ms (baseline=" + baseline + ")", null);
+    }
 }
