@@ -1,0 +1,228 @@
+package com.freemaf.agent;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** S2 chunk 1 step 2.1.3 contract tests. Scratch roots live under agent/cache/_ and are removed. */
+class QwenProfilePoolTest {
+
+    private Path scratch;
+
+    @BeforeEach
+    void makeScratch() throws IOException {
+        scratch = Path.of("agent/cache/_", "s213pool-" + System.nanoTime());
+        Files.createDirectories(scratch);
+    }
+
+    @AfterEach
+    void dropScratch() throws IOException {
+        if (scratch == null || !Files.exists(scratch)) return;
+        try (var walk = Files.walk(scratch)) {
+            for (Path path : walk.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+        }
+    }
+
+    private static List<String> nicknames(QwenProfilePool pool) {
+        List<String> out = new ArrayList<>();
+        for (QwenProfilePool.QwenAccount account : pool.accounts()) out.add(account.nickname());
+        return out;
+    }
+
+    @Test
+    void runtimeTopologyConstantsAreFrozen() {
+        assertEquals(9301, AgentConstants.EXECUTOR_PORT);
+        assertEquals(9302, AgentConstants.REVIEWER_PORT);
+        assertEquals(9303, AgentConstants.ADD_PROFILE_PORT);
+        assertEquals("agent/cache/qwen-profiles", AgentConstants.PROFILE_STORE_DIR);
+        assertEquals("agent/cache/qwen-profiles/pool.json", AgentConstants.POOL_STATE_FILE);
+        assertEquals(300000L, AgentConstants.ADD_PROFILE_LOGIN_WAIT_MS);
+        assertEquals(500L, AgentConstants.ADD_PROFILE_POLL_MS);
+    }
+
+    @Test
+    void emptyPoolLoadsEmpty() {
+        QwenProfilePool pool = new QwenProfilePool(scratch);
+        pool.load();
+        assertTrue(pool.isEmpty());
+        assertEquals(0, pool.accounts().size());
+        assertEquals(0, pool.currentIndex());
+        assertNull(pool.current());
+        assertNull(pool.nextAccount());
+    }
+
+    @Test
+    void saveLoadRoundTripPreservesEveryField() {
+        QwenProfilePool first = new QwenProfilePool(scratch);
+        first.load();
+        assertTrue(first.insertAsNext("Nineteen", "profile-01"));
+        assertTrue(first.insertAsNext("Twenty", "profile-02"));
+        first.setExecutorGenerations("Nineteen", 7);
+        first.setReviewerGenerations("Twenty", 11);
+        first.setClosedAt("Twenty", 1767000000000L);
+        first.save();
+        QwenProfilePool second = new QwenProfilePool(scratch);
+        second.load();
+        assertEquals(2, second.accounts().size());
+        QwenProfilePool.QwenAccount one = second.accounts().get(0);
+        assertEquals("Nineteen", one.nickname());
+        assertEquals("profile-01", one.dirName());
+        assertEquals(7, one.executorGenerations());
+        assertEquals(0, one.reviewerGenerations());
+        assertEquals(0L, one.closedAtMs());
+        QwenProfilePool.QwenAccount two = second.accounts().get(1);
+        assertEquals("Twenty", two.nickname());
+        assertEquals("profile-02", two.dirName());
+        assertEquals(11, two.reviewerGenerations());
+        assertEquals(1767000000000L, two.closedAtMs());
+        assertEquals(first.currentIndex(), second.currentIndex());
+    }
+
+    @Test
+    void insertAsNextPlacesEntryDirectlyAfterCurrent() {
+        QwenProfilePool pool = new QwenProfilePool(scratch);
+        pool.load();
+        pool.insertAsNext("A", "profile-01");
+        pool.insertAsNext("B", "profile-02");
+        pool.insertAsNext("C", "profile-03");
+        assertEquals(List.of("A", "C", "B"), nicknames(pool));
+        pool.advance();
+        assertEquals(1, pool.currentIndex());
+        pool.insertAsNext("D", "profile-04");
+        assertEquals(List.of("A", "C", "D", "B"), nicknames(pool));
+        assertEquals(1, pool.currentIndex());
+        assertEquals("C", pool.current().nickname());
+        assertEquals("D", pool.nextAccount().nickname());
+    }
+
+    @Test
+    void duplicateNicknameIsRejected() {
+        QwenProfilePool pool = new QwenProfilePool(scratch);
+        pool.load();
+        assertTrue(pool.insertAsNext("Nineteen", "profile-01"));
+        assertFalse(pool.insertAsNext("Nineteen", "profile-02"));
+        assertFalse(pool.insertAsNext("  ", "profile-03"));
+        assertEquals(1, pool.accounts().size());
+        assertEquals("profile-01", pool.accounts().get(0).dirName());
+    }
+
+    @Test
+    void nextIndexWrapsSequentially() {
+        assertEquals(-1, QwenProfilePool.nextIndex(0, 0));
+        assertEquals(0, QwenProfilePool.nextIndex(0, 1));
+        assertEquals(1, QwenProfilePool.nextIndex(0, 2));
+        assertEquals(0, QwenProfilePool.nextIndex(1, 2));
+        assertEquals(2, QwenProfilePool.nextIndex(1, 3));
+        assertEquals(0, QwenProfilePool.nextIndex(2, 3));
+    }
+
+    @Test
+    void advanceWrapsAroundThePoolAndPersists() {
+        QwenProfilePool pool = new QwenProfilePool(scratch);
+        pool.load();
+        pool.insertAsNext("A", "profile-01");
+        pool.insertAsNext("B", "profile-02");
+        pool.advance();
+        assertEquals(1, pool.currentIndex());
+        QwenProfilePool second = new QwenProfilePool(scratch);
+        second.load();
+        assertEquals(1, second.currentIndex());
+        second.advance();
+        assertEquals(0, second.currentIndex());
+        QwenProfilePool third = new QwenProfilePool(scratch);
+        third.load();
+        assertEquals(0, third.currentIndex());
+    }
+
+    @Test
+    void dirNamingIsMonotonicAndNicknameIndependent() {
+        assertEquals("profile-01", QwenProfilePool.nextDirName(List.of()));
+        assertEquals("profile-02", QwenProfilePool.nextDirName(List.of("profile-01")));
+        assertEquals("profile-08", QwenProfilePool.nextDirName(List.of("profile-01", "profile-07")));
+        assertEquals("profile-03", QwenProfilePool.nextDirName(List.of("profile-02", "Nineteen")));
+    }
+
+    @Test
+    void createEmptyProfileDirCreatesRealFolder() throws IOException {
+        QwenProfilePool pool = new QwenProfilePool(scratch);
+        pool.load();
+        Path first = pool.createEmptyProfileDir();
+        assertTrue(Files.isDirectory(first), "framework must create the folder itself");
+        assertEquals("profile-01", first.getFileName().toString());
+        try (var listing = Files.list(first)) {
+            assertEquals(0L, listing.count(), "new profile folder must be empty");
+        }
+        assertTrue(pool.insertAsNext("Nineteen", first.getFileName().toString()));
+        assertEquals(first, pool.profileDir(pool.accounts().get(0)));
+        Path second = pool.createEmptyProfileDir();
+        assertEquals("profile-02", second.getFileName().toString());
+        assertTrue(Files.isDirectory(second));
+    }
+
+    @Test
+    void counterAndTimestampMutationsPersistImmediately() {
+        QwenProfilePool first = new QwenProfilePool(scratch);
+        first.load();
+        first.insertAsNext("Nineteen", "profile-01");
+        first.setExecutorGenerations("Nineteen", 30);
+        first.setReviewerGenerations("Nineteen", 12);
+        first.setClosedAt("Nineteen", 1767111111111L);
+        QwenProfilePool second = new QwenProfilePool(scratch);
+        second.load();
+        assertEquals(30, second.accounts().get(0).executorGenerations());
+        assertEquals(12, second.accounts().get(0).reviewerGenerations());
+        assertEquals(1767111111111L, second.accounts().get(0).closedAtMs());
+    }
+
+    @Test
+    void canStartPipelineRequiresTwoAccounts() {
+        assertFalse(QwenProfilePool.canStartPipeline(0));
+        assertFalse(QwenProfilePool.canStartPipeline(1));
+        assertTrue(QwenProfilePool.canStartPipeline(2));
+        assertTrue(QwenProfilePool.canStartPipeline(5));
+    }
+
+    @Test
+    void reviewerIndexNeverEqualsExecutorIndex() {
+        assertEquals(-1, QwenProfilePool.reviewerIndex(0, 0));
+        assertEquals(-1, QwenProfilePool.reviewerIndex(0, 1));
+        for (int size = 2; size <= 8; size++) {
+            for (int cur = 0; cur < size; cur++) {
+                int rev = QwenProfilePool.reviewerIndex(cur, size);
+                assertTrue(rev >= 0 && rev < size, "reviewer index must be in range");
+                assertNotEquals(cur, rev, "reviewer must differ from executor");
+            }
+        }
+    }
+
+    @Test
+    void currentAndNextAccountDifferOnTwoAccountPool() {
+        QwenProfilePool pool = new QwenProfilePool(scratch);
+        pool.load();
+        pool.insertAsNext("Nineteen", "profile-01");
+        pool.insertAsNext("Twenty", "profile-02");
+        assertEquals("Nineteen", pool.current().nickname());
+        assertEquals("Twenty", pool.nextAccount().nickname());
+        assertNotEquals(pool.profileDir(pool.current()), pool.profileDir(pool.nextAccount()));
+    }
+
+    @Test
+    void accountsListIsUnmodifiable() {
+        QwenProfilePool pool = new QwenProfilePool(scratch);
+        pool.load();
+        pool.insertAsNext("Nineteen", "profile-01");
+        assertThrows(UnsupportedOperationException.class,
+                () -> pool.accounts().add(new QwenProfilePool.QwenAccount("X", "profile-09", 0, 0, 0L)));
+    }
+}

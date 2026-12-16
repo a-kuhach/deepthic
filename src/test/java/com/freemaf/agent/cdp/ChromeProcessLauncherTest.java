@@ -42,4 +42,62 @@ class ChromeProcessLauncherTest {
         assertFalse(args.contains("--start-maximized"), "wide flags are headful-only: " + args);
         assertFalse(args.stream().anyMatch(a -> a.contains("--host-resolver-rules")), "HIF removed in headless too: " + args);
     }
+
+    @Test
+    void perProfileArgsCarrySuppliedProfileAndRuntimePort() {
+        Path profile = Path.of("agent/cache/qwen-profiles/profile-01").toAbsolutePath().normalize();
+        List<String> args = ChromeProcessLauncher.buildArgs(false, 9301, profile);
+        assertTrue(args.contains("--remote-debugging-port=9301"), "runtime port must be used: " + args);
+        assertTrue(args.contains("--user-data-dir=" + profile), "supplied profile must be used: " + args);
+        assertFalse(args.contains("--user-data-dir=" + ChromeProcessLauncher.resolveProfilePath()), "no TEST profile leak");
+    }
+
+    @Test
+    void resolveProfilePathOverloadIsAbsoluteAndNormalized() {
+        Path raw = Path.of("agent/cache/qwen-profiles/../qwen-profiles/profile-02");
+        Path resolved = ChromeProcessLauncher.resolveProfilePath(raw);
+        assertTrue(resolved.isAbsolute(), "overload must be absolute");
+        assertEquals(resolved.normalize(), resolved, "overload must be normalized");
+        assertEquals("profile-02", resolved.getFileName().toString());
+        assertEquals("cdp-profile", ChromeProcessLauncher.resolveProfilePath().getFileName().toString());
+    }
+
+    @Test
+    void portBusyExceptionCarriesPort() {
+        ChromeProcessLauncher.PortBusyException ex =
+                new ChromeProcessLauncher.PortBusyException("busy", 9302, 4242L, "chrome.exe");
+        assertEquals(9302, ex.port());
+        assertEquals(4242L, ex.pid());
+        assertEquals("busy", ex.getMessage());
+        assertTrue(ex.commandLine().contains("chrome.exe"), "command line preserved");
+    }
+
+    @Test
+    void plainArgsCarryRequiredFlagsAndUrlWithoutCdp() {
+        Path profile = Path.of("agent/cache/qwen-profiles/profile-01").toAbsolutePath().normalize();
+        List<String> args = ChromeProcessLauncher.buildPlainArgs(profile, "https://chat.qwen.ai/");
+        assertTrue(args.contains("--user-data-dir=" + profile), "plain profile: " + args);
+        assertTrue(args.contains("--no-first-run"), "plain no-first-run: " + args);
+        assertTrue(args.contains("--no-default-browser-check"), "plain no-default-browser-check: " + args);
+        assertTrue(args.contains("--disable-sync"), "plain disable-sync: " + args);
+        assertTrue(args.contains("--disable-backgrounding-occluded-windows"), "plain occlusion: " + args);
+        assertTrue(args.contains("--disable-renderer-backgrounding"), "plain renderer: " + args);
+        assertTrue(args.contains("--disable-features=CalculateNativeWinOcclusion"), "plain native occlusion: " + args);
+        assertTrue(args.contains("--hide-crash-restore-bubble"), "plain crash bubble: " + args);
+        assertTrue(args.contains("--disable-session-crashed-bubble"), "plain session bubble: " + args);
+        assertTrue(args.contains("--window-size=1600,1000"), "plain wide window: " + args);
+        assertTrue(args.contains("--start-maximized"), "plain maximized: " + args);
+        assertEquals("https://chat.qwen.ai/", args.get(args.size() - 1), "URL must be the positional argument");
+    }
+
+    @Test
+    void plainArgsExcludeCdpAndAutomationFlags() {
+        Path profile = Path.of("agent/cache/qwen-profiles/profile-01").toAbsolutePath().normalize();
+        List<String> args = ChromeProcessLauncher.buildPlainArgs(profile, "https://chat.qwen.ai/");
+        assertFalse(args.stream().anyMatch(a -> a.contains("--remote-debugging-port")), "no CDP port: " + args);
+        assertFalse(args.stream().anyMatch(a -> a.contains("--remote-allow-origins")), "no allow-origins: " + args);
+        assertFalse(args.contains("--no-startup-window"), "no startup-window suppression: " + args);
+        assertFalse(args.stream().anyMatch(a -> a.contains("AutomationControlled")), "no automation flag: " + args);
+        assertFalse(args.stream().anyMatch(a -> a.contains("--headless")), "plain launch is headful: " + args);
+    }
 }

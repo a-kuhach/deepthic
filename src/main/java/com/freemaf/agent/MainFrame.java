@@ -1197,18 +1197,30 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
         if (cdpBootstrap != null) {
 
             
-                // Fix-D (C5, N-64/N-69): refuse Reconnect while the pipeline is active.
-                // Closing/opening CDP tabs mid-prompt loses the in-flight prompt (silently).
-                // User must press Play/Stop first; that nulls currentLoop.
-                if (currentLoop != null) {
-                    AppLogger.warn("reconnectAction: refusing — pipeline active (currentLoop != null)");
-                    appendSystem("Pipeline is active. Stop the pipeline (Play/Stop button) before reconnecting.");
-                    SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(MainFrame.this,
-                            "Pipeline is active. Stop the pipeline (Play/Stop button) before reconnecting.",
-                            "Reconnect", JOptionPane.WARNING_MESSAGE));
-                    return;
-                }
-                appendSystem("Reconnecting CDP tabs: closing reviewer + executor, then reopening executor...");
+                // Fix-D (C5, N-64/N-69): refuse Reconnect while the pipeline is active.
+
+                // Closing/opening CDP tabs mid-prompt loses the in-flight prompt (silently).
+
+                // User must press Play/Stop first; that nulls currentLoop.
+
+                if (currentLoop != null) {
+
+                    AppLogger.warn("reconnectAction: refusing — pipeline active (currentLoop != null)");
+
+                    appendSystem("Pipeline is active. Stop the pipeline (Play/Stop button) before reconnecting.");
+
+                    SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(MainFrame.this,
+
+                            "Pipeline is active. Stop the pipeline (Play/Stop button) before reconnecting.",
+
+                            "Reconnect", JOptionPane.WARNING_MESSAGE));
+
+                    return;
+
+                }
+
+                appendSystem("Reconnecting CDP tabs: closing reviewer + executor, then reopening executor...");
+
 
             new Thread(() -> {
 
@@ -1470,7 +1482,7 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
 
                                 // Preserve orphans: adopt existing framework Chrome (see CdpBootstrap.doStart allowReuse path).
 
-                appendSystem("Запуск CDP-сессии, ожидайте...");
+                appendSystem("Запуск CDP-инстансов, ожидайте...");
 
                 final MainFrame selfForDialog = this;
 
@@ -1492,6 +1504,53 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
 
                         }
 
+                        QwenProfilePool qwenPool = QwenProfilePool.production();
+                        qwenPool.load();
+                        while (!QwenProfilePool.canStartPipeline(qwenPool.accounts().size())) {
+                            int poolHeld = qwenPool.accounts().size();
+                            appendSystem("Qwen account pool: " + poolHeld + " of 2 required; adding the next account.");
+                            if (!showConfirmDialog(
+                                    "Play requires at least two Qwen accounts. Log in to the next account now?",
+                                    "Qwen account required")) {
+                                String gateWhy = "start blocked: pool holds " + qwenPool.accounts().size() + " of 2 Qwen accounts;";
+                                throw new CompletionException(new IllegalStateException(
+                                        gateWhy + " the second account is missing (user declined)"));
+                            }
+                            com.freemaf.agent.cdp.AddProfileFlow addFlow = new com.freemaf.agent.cdp.AddProfileFlow();
+                            com.freemaf.agent.cdp.AddProfileFlow.Result launched = addFlow.run(qwenPool);
+                            com.freemaf.agent.cdp.AddProfileFlow.Result addedAccount;
+                            if (com.freemaf.agent.cdp.AddProfileFlow.REASON_WAITING_OK.equals(launched.reason())) {
+                                appendSystem("Chrome opened for manual Qwen login on " + launched.dirName()
+                                        + "; press OK in the dialog after the login completes.");
+                                int loginOutcome = showQwenLoginOkDialog();
+                                if (loginOutcome == 0) {
+                                    addedAccount = addFlow.finishAfterUserOk(qwenPool);
+                                } else {
+                                    addFlow.cancelPending();
+                                    String cancelReason = "user-declined-login";
+                                    if (loginOutcome == 2) cancelReason = com.freemaf.agent.cdp.AddProfileFlow.REASON_LOGIN;
+                                    addedAccount = new com.freemaf.agent.cdp.AddProfileFlow.Result(
+                                            false, "", launched.dirName(), cancelReason);
+                                }
+                            } else {
+                                addedAccount = launched;
+                            }
+                            if (addedAccount.ok()) {
+                                appendSystem("Qwen account added as next: " + addedAccount.nickname()
+                                        + " (" + addedAccount.dirName() + ")");
+                            } else {
+                                appendSystem("Qwen account NOT added: " + addedAccount.reason());
+                            }
+                            qwenPool.load();
+                            int poolAfter = qwenPool.accounts().size();
+                            if (!addedAccount.ok() && !QwenProfilePool.canStartPipeline(poolAfter)) {
+                                String gateWhy = "start blocked: pool holds " + poolAfter + " of 2 Qwen accounts;";
+                                throw new CompletionException(new IllegalStateException(
+                                        gateWhy + " the second account is missing; add-profile failed: "
+                                                + addedAccount.reason()));
+                            }
+                        }
+
                         try {
 
                             cdpBootstrap.start(false, true, true);
@@ -1504,9 +1563,9 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
 
                                 SwingUtilities.invokeAndWait(() -> choice[0] = JOptionPane.showConfirmDialog(selfForDialog,
 
-                                        "Порт 9222 занят Chrome (PID " + pbe.pid() + ").\nПерезапустить сторонний Chrome?",
+                                        "Порт " + pbe.port() + " занят Chrome (PID " + pbe.pid() + ").\nПерезапустить сторонний Chrome?",
 
-                                        "Порт 9222 занят", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE));
+                                        "Порт " + pbe.port() + " занят", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE));
 
                             } catch (Exception ex) {
 
@@ -2825,6 +2884,34 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
 
     }
 
+    /** S2 2.2.2 captcha fix: bounded OK dialog for the manual Qwen login in plain Chrome (no CDP).
+     *  Returns 0 = OK pressed, 1 = cancelled or closed, 2 = timed out after ADD_PROFILE_LOGIN_WAIT_MS. */
+    private int showQwenLoginOkDialog() throws Exception {
+        final int[] outcome = new int[] { 1 };
+        SwingUtilities.invokeAndWait(() -> {
+            JOptionPane pane = new JOptionPane(
+                    "Log in to Qwen in the opened Chrome window, then press OK.",
+                    JOptionPane.INFORMATION_MESSAGE, JOptionPane.OK_CANCEL_OPTION);
+            javax.swing.JDialog dialog = pane.createDialog(MainFrame.this, "Qwen manual login");
+            javax.swing.Timer timeout = new javax.swing.Timer(
+                    (int) AgentConstants.ADD_PROFILE_LOGIN_WAIT_MS, ev -> {
+                        outcome[0] = 2;
+                        dialog.setVisible(false);
+                        dialog.dispose();
+                    });
+            timeout.setRepeats(false);
+            timeout.start();
+            dialog.setVisible(true);
+            timeout.stop();
+            if (outcome[0] != 2) {
+                Object value = pane.getValue();
+                boolean ok = value instanceof Integer && (Integer) value == JOptionPane.OK_OPTION;
+                outcome[0] = ok ? 0 : 1;
+            }
+        });
+        return outcome[0];
+    }
+
 
 
     private void appendSystem(String line) {
@@ -2980,11 +3067,16 @@ try {
                 String resolvedRole = computeResumeAfterStopRole(cdpBootstrap != null, currentLoop.isReviewerActive(), activeRole);
                 config.setResumeAfterStopRole(resolvedRole);
                 AppLogger.info("stopAction: recorded active role=" + resolvedRole + " for resume-after-stop (cdp=" + (cdpBootstrap != null) + ", reviewerActive=" + currentLoop.isReviewerActive() + ")");
-            } catch (Exception roleEx) {
-                AppLogger.warn("stopAction: failed to record active role: " + roleEx.getMessage());
-                config.setResumeAfterStopRole("EXECUTOR");
-            }
-            config.setResumeAfterStop(true);
+            } catch (Exception roleEx) {
+
+                AppLogger.warn("stopAction: failed to record active role: " + roleEx.getMessage());
+
+                config.setResumeAfterStopRole("EXECUTOR");
+
+            }
+
+            config.setResumeAfterStop(true);
+
 
         }
 

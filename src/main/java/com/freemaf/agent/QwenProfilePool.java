@@ -1,0 +1,235 @@
+package com.freemaf.agent;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * Framework-managed pool of Qwen Chrome profiles (S2 chunk 1, step 2.1.3).
+ * Pool key is the account nickname (D45); directory names are nickname-independent (D39).
+ * State is JSON persisted on every mutation (R-E). No Config key is read or written.
+ */
+public final class QwenProfilePool {
+
+    public record QwenAccount(String nickname, String dirName, int executorGenerations, int reviewerGenerations, long closedAtMs) {
+        public QwenAccount {
+            nickname = nickname == null ? "" : nickname;
+            dirName = dirName == null ? "" : dirName;
+        }
+    }
+
+    private static final int SCHEMA_VERSION = 1;
+    private static final String DIR_PREFIX = "profile-";
+    private static final String STATE_FILE_NAME = Path.of(AgentConstants.POOL_STATE_FILE).getFileName().toString();
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private final Path storeRoot;
+    private final Path stateFile;
+    private final List<QwenAccount> accounts = new ArrayList<>();
+    private int currentIndex = 0;
+
+    public QwenProfilePool(Path storeRoot) {
+        this.storeRoot = storeRoot.toAbsolutePath().normalize();
+        this.stateFile = this.storeRoot.resolve(STATE_FILE_NAME);
+    }
+
+    public static QwenProfilePool production() {
+        return new QwenProfilePool(Path.of(AgentConstants.PROFILE_STORE_DIR));
+    }
+
+    public synchronized void load() {
+        accounts.clear();
+        currentIndex = 0;
+        if (!Files.isRegularFile(stateFile)) return;
+        try {
+            JsonNode root = MAPPER.readTree(Files.readString(stateFile, StandardCharsets.UTF_8));
+            int version = root.path("schemaVersion").asInt(0);
+            if (version != SCHEMA_VERSION) AppLogger.warn("QwenProfilePool.load: unexpected schemaVersion=" + version);
+            for (JsonNode node : root.path("accounts")) {
+                accounts.add(new QwenAccount(node.path("nickname").asText(""), node.path("dirName").asText(""),
+                        node.path("executorGenerations").asInt(0), node.path("reviewerGenerations").asInt(0),
+                        node.path("closedAtMs").asLong(0L)));
+            }
+            int idx = root.path("currentIndex").asInt(0);
+            if (idx >= 0 && idx < accounts.size()) currentIndex = idx;
+        } catch (IOException e) {
+            AppLogger.warn("QwenProfilePool.load failed: " + e.getMessage());
+            accounts.clear();
+            currentIndex = 0;
+        }
+    }
+
+    public synchronized void save() {
+        try {
+            Files.createDirectories(storeRoot);
+            ObjectNode root = MAPPER.createObjectNode();
+            root.put("schemaVersion", SCHEMA_VERSION);
+            root.put("currentIndex", currentIndex);
+            ArrayNode arr = root.putArray("accounts");
+            for (QwenAccount account : accounts) {
+                ObjectNode node = arr.addObject();
+                node.put("nickname", account.nickname());
+                node.put("dirName", account.dirName());
+                node.put("executorGenerations", account.executorGenerations());
+                node.put("reviewerGenerations", account.reviewerGenerations());
+                node.put("closedAtMs", account.closedAtMs());
+            }
+            String json = MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root);
+            Path tmp = storeRoot.resolve(STATE_FILE_NAME + ".tmp");
+            Files.writeString(tmp, json, StandardCharsets.UTF_8);
+            try {
+                Files.move(tmp, stateFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException atomic) {
+                Files.move(tmp, stateFile, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException e) {
+            AppLogger.warn("QwenProfilePool.save failed: " + e.getMessage());
+        }
+    }
+
+    public synchronized List<QwenAccount> accounts() {
+        return Collections.unmodifiableList(accounts);
+    }
+
+    public synchronized int currentIndex() {
+        return currentIndex;
+    }
+
+    public synchronized QwenAccount current() {
+        if (currentIndex < 0 || currentIndex >= accounts.size()) return null;
+        return accounts.get(currentIndex);
+    }
+
+    public synchronized QwenAccount nextAccount() {
+        int idx = nextIndex(currentIndex, accounts.size());
+        if (idx < 0) return null;
+        return accounts.get(idx);
+    }
+
+    public synchronized boolean isEmpty() {
+        return accounts.isEmpty();
+    }
+
+    public Path profileDir(QwenAccount account) {
+        if (account == null) return null;
+        return storeRoot.resolve(account.dirName());
+    }
+
+    public synchronized boolean insertAsNext(String nickname, String dirName) {
+        String key = nickname == null ? "" : nickname.trim();
+        if (key.isEmpty()) {
+            AppLogger.warn("QwenProfilePool.insertAsNext: blank nickname rejected");
+            return false;
+        }
+        if (indexOf(key) >= 0) {
+            AppLogger.warn("QwenProfilePool.insertAsNext: nickname already in pool: " + key);
+            return false;
+        }
+        accounts.add(insertIndex(currentIndex, accounts.size()), new QwenAccount(key, dirName, 0, 0, 0L));
+        save();
+        return true;
+    }
+
+    public synchronized void advance() {
+        if (accounts.isEmpty()) return;
+        currentIndex = nextIndex(currentIndex, accounts.size());
+        save();
+    }
+
+    public synchronized void setExecutorGenerations(String nickname, int value) {
+        int idx = indexOf(nickname);
+        if (idx < 0) return;
+        QwenAccount a = accounts.get(idx);
+        accounts.set(idx, new QwenAccount(a.nickname(), a.dirName(), value, a.reviewerGenerations(), a.closedAtMs()));
+        save();
+    }
+
+    public synchronized void setReviewerGenerations(String nickname, int value) {
+        int idx = indexOf(nickname);
+        if (idx < 0) return;
+        QwenAccount a = accounts.get(idx);
+        accounts.set(idx, new QwenAccount(a.nickname(), a.dirName(), a.executorGenerations(), value, a.closedAtMs()));
+        save();
+    }
+
+    public synchronized void setClosedAt(String nickname, long closedAtMs) {
+        int idx = indexOf(nickname);
+        if (idx < 0) return;
+        QwenAccount a = accounts.get(idx);
+        accounts.set(idx, new QwenAccount(a.nickname(), a.dirName(), a.executorGenerations(), a.reviewerGenerations(), closedAtMs));
+        save();
+    }
+
+    public Path createEmptyProfileDir() throws IOException {
+        Files.createDirectories(storeRoot);
+        List<String> existing = new ArrayList<>();
+        for (QwenAccount account : accounts()) existing.add(account.dirName());
+        try (var stream = Files.newDirectoryStream(storeRoot)) {
+            for (Path path : stream) {
+                if (Files.isDirectory(path)) existing.add(path.getFileName().toString());
+            }
+        }
+        Path dir = storeRoot.resolve(nextDirName(existing));
+        Files.createDirectories(dir);
+        return dir;
+    }
+
+    private int indexOf(String nickname) {
+        if (nickname == null) return -1;
+        for (int ii = 0; ii < accounts.size(); ii++) {
+            if (accounts.get(ii).nickname().equals(nickname)) return ii;
+        }
+        return -1;
+    }
+
+    static int nextIndex(int current, int size) {
+        if (size <= 0) return -1;
+        int base = current;
+        if (base < 0) base = 0;
+        return (base + 1) % size;
+    }
+
+    static int insertIndex(int current, int size) {
+        if (size <= 0) return 0;
+        int base = current;
+        if (base < 0) base = -1;
+        int idx = base + 1;
+        if (idx > size) idx = size;
+        return idx;
+    }
+
+    static String nextDirName(List<String> existingDirNames) {
+        int max = 0;
+        if (existingDirNames != null) {
+            for (String name : existingDirNames) {
+                if (name == null || !name.startsWith(DIR_PREFIX)) continue;
+                int value = 0;
+                try {
+                    value = Integer.parseInt(name.substring(DIR_PREFIX.length()));
+                } catch (NumberFormatException e) {
+                    continue;
+                }
+                if (value > max) max = value;
+            }
+        }
+        return String.format("%s%02d", DIR_PREFIX, max + 1);
+    }
+
+    static boolean canStartPipeline(int accountCount) {
+        return accountCount >= 2;
+    }
+
+    static int reviewerIndex(int current, int size) {
+        if (size < 2) return -1;
+        return nextIndex(current, size);
+    }
+}

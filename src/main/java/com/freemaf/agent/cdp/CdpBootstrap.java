@@ -1,8 +1,8 @@
 package com.freemaf.agent.cdp;
-
+import com.freemaf.agent.AgentConstants;
 import com.freemaf.agent.AppLogger;
 import com.freemaf.agent.Config;
-
+import com.freemaf.agent.QwenProfilePool;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -16,45 +16,67 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
-
 import com.freemaf.agent.cdp.ChromeProcessLauncher.PortBusyException;
 import com.freemaf.agent.cdp.ChromeProcessLauncher.PortOwner;
 
 public final class CdpBootstrap {
 
     public static final int DEFAULT_PORT = 9222;
-    private static final long PORT_WAIT_MS  = 30_000L;
+    private static final long PORT_WAIT_MS = 30_000L;
     private static final long LOGIN_WAIT_MS = 2L * 60L * 1000L;
     private static final long INPUT_WAIT_MS = 10_000L;
     private static final String QWEN_HOST = "qwen.ai";
-    private static final String LOCK_FILE = "agent/cache/cdp.lock";
+    private static final String ACTIVE_PIDS_FILE = "agent/cache/active_pids.txt";
 
     private final Config config;
     private final int port;
+    private final boolean productionTopology;
 
-    private Process chromeProcess;
+    // Legacy reflection-injection bridges for CdpBootstrapLifecycleTest (private fields set by name).
+    // They are not production state; instance() imports them once into the compatibility instance.
     private CdpSession session;
-    private CdpQwen executor;
-    private CdpQwen reviewer;
-    private CdpTabInfo executorTabInfo;
-    private CdpTabInfo reviewerTabInfo;
-    private LoginFallbackHandler loginHandler;
-    private FileChannel lockChannel;
-    private FileLock lock;
-    private boolean allowReuseSession = false;
-    private long adoptedChromePid = 0L;
-    private boolean chromeAdopted = false;
+    private boolean chromeAdopted;
+    private long adoptedChromePid;
+
+    private Instance executorInstance;
+    private Instance reviewerInstance;
+    private QwenProfilePool poolForTest;
+    private boolean startHeadless;
+    private boolean startEnsureLogin;
     private volatile java.util.function.Consumer<String> statusSink = null;
 
-    public CdpBootstrap(Config config) { this(config, DEFAULT_PORT); }
-    public CdpBootstrap(Config config, int port) {
+    private static final class Instance {
+        final int port;
+        final boolean executorRole;
+        Path profilePath;
+        Process chromeProcess;
+        CdpSession session;
+        CdpQwen executor;
+        CdpQwen reviewer;
+        CdpTabInfo executorTabInfo;
+        CdpTabInfo reviewerTabInfo;
+        LoginFallbackHandler loginHandler;
+        FileChannel lockChannel;
+        FileLock lock;
+        boolean allowReuseSession;
+        long adoptedChromePid;
+        boolean chromeAdopted;
+        Instance(int port, boolean executorRole) {
+            this.port = port;
+            this.executorRole = executorRole;
+        }
+    }
+
+    public CdpBootstrap(Config config) { this(config, AgentConstants.EXECUTOR_PORT, true); }
+
+    public CdpBootstrap(Config config, int port) { this(config, port, false); }
+
+    private CdpBootstrap(Config config, int port, boolean productionTopology) {
         if (config == null) throw new IllegalArgumentException("config is null");
         if (port <= 0) throw new IllegalArgumentException("port must be > 0");
         this.config = config;
         this.port = port;
-        // FIX34: shutdown hook kills Chrome (prevents orphan processes on JVM exit).
-        // Preserve Chrome on app exit: user closes window manually if desired.
-        // Only release the single-instance lock so a next instance can start.
+        this.productionTopology = productionTopology;
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             releaseLock();
         }, "cdp-shutdown"));
@@ -71,143 +93,179 @@ public final class CdpBootstrap {
     public Config config() { return config; }
     public int port() { return port; }
 
+    private Instance instance() {
+        if (executorInstance == null) {
+            executorInstance = new Instance(port, true);
+        }
+        if (session != null) { executorInstance.session = session; session = null; }
+        if (chromeAdopted) { executorInstance.chromeAdopted = true; chromeAdopted = false; }
+        if (adoptedChromePid != 0L) { executorInstance.adoptedChromePid = adoptedChromePid; adoptedChromePid = 0L; }
+        return executorInstance;
+    }
 
-    private static final String ACTIVE_PIDS_FILE = "agent/cache/active_pids.txt";
+    private Instance exec() {
+        if (productionTopology) return executorInstance;
+        return instance();
+    }
 
-
+    private Instance rev() {
+        if (productionTopology) return reviewerInstance;
+        return instance();
+    }
 
     private synchronized void registerActivePid(long pid) {
-
         try {
-
             java.nio.file.Path path = java.nio.file.Path.of(ACTIVE_PIDS_FILE);
-
             java.nio.file.Files.createDirectories(path.getParent());
-
             java.util.Set<String> lines = new java.util.HashSet<>();
-
             if (java.nio.file.Files.exists(path)) lines.addAll(java.nio.file.Files.readAllLines(path));
-
             lines.add(String.valueOf(pid));
-
             java.nio.file.Files.write(path, lines);
-
         } catch (Exception e) { AppLogger.warn("registerActivePid failed: " + e.getMessage()); }
-
     }
-
-
 
     private synchronized void unregisterActivePid(long pid) {
-
         try {
-
             java.nio.file.Path path = java.nio.file.Path.of(ACTIVE_PIDS_FILE);
-
             if (!java.nio.file.Files.exists(path)) return;
-
             java.util.Set<String> lines = new java.util.HashSet<>(java.nio.file.Files.readAllLines(path));
-
             lines.remove(String.valueOf(pid));
-
             if (lines.isEmpty()) java.nio.file.Files.deleteIfExists(path);
-
             else java.nio.file.Files.write(path, lines);
-
         } catch (Exception e) { AppLogger.warn("unregisterActivePid failed: " + e.getMessage()); }
-
     }
-
-
 
     public synchronized void start(boolean headless) throws IOException { start(headless, false, false); }
 
     public synchronized void start(boolean headless, boolean ensureLogin) throws IOException { start(headless, ensureLogin, false); }
 
     public synchronized void start(boolean headless, boolean ensureLogin, boolean allowReuse) throws IOException {
-        this.allowReuseSession = allowReuse;
-        if (chromeProcess != null && chromeProcess.isAlive()) return;
-        if (lock == null) acquireLock();
-        if (ensureLogin) emitStatus("Проверка сессии Qwen...");
-        try { doStart(headless, ensureLogin, allowReuse); }
-        catch (IOException ex) { releaseLock(); throw ex; }
+        startHeadless = headless;
+        startEnsureLogin = ensureLogin;
+        if (productionTopology) {
+            QwenProfilePool pool = poolForTest != null ? poolForTest : QwenProfilePool.production();
+            pool.load();
+            if (pool.accounts().size() < 2) {
+                throw new IOException("CdpBootstrap.start: at least two Qwen accounts are required");
+            }
+            QwenProfilePool.QwenAccount execAcc = pool.current();
+            QwenProfilePool.QwenAccount revAcc = pool.nextAccount();
+            if (execAcc == null || revAcc == null) {
+                throw new IOException("CdpBootstrap.start: pool current/next account is missing");
+            }
+            if (execAcc.nickname().equals(revAcc.nickname()) || execAcc.dirName().equals(revAcc.dirName())) {
+                throw new IOException("CdpBootstrap.start: executor and reviewer must use different accounts and profiles");
+            }
+            if (executorInstance == null) executorInstance = new Instance(AgentConstants.EXECUTOR_PORT, true);
+            if (reviewerInstance == null) reviewerInstance = new Instance(AgentConstants.REVIEWER_PORT, false);
+            executorInstance.profilePath = pool.profileDir(execAcc);
+            reviewerInstance.profilePath = pool.profileDir(revAcc);
+            executorInstance.allowReuseSession = allowReuse;
+            reviewerInstance.allowReuseSession = allowReuse;
+            launchExecutorInstance();
+            return;
+        }
+        Instance i = instance();
+        i.profilePath = ChromeProcessLauncher.resolveProfilePath(Path.of("agent/cache/cdp-profile"));
+        i.allowReuseSession = allowReuse;
+        startInstance(i, headless, ensureLogin, allowReuse, config.getCdpExecutorTabId());
     }
 
-    private void doStart(boolean headless, boolean ensureLogin, boolean allowReuse) throws IOException {
-        Path profile = ChromeProcessLauncher.resolveProfilePath();
-        String activeExec = config.getCdpExecutorTabId();
-        String activeRev = config.getCdpReviewerTabId();
-        boolean hasStored = !activeExec.isEmpty() || !activeRev.isEmpty();
+    void launchExecutorInstance() throws IOException {
+        Instance i = executorInstance;
+        if (i == null) throw new IOException("CdpBootstrap: executor instance is not prepared");
+        if (isInstanceRunning(i)) return;
+        startInstance(i, startHeadless, startEnsureLogin, i.allowReuseSession, config.getCdpExecutorTabId());
+    }
 
-        PortOwner owner = ChromeProcessLauncher.inspectPort(port);
+    void launchReviewerInstance() throws IOException {
+        if (!productionTopology) return;
+        Instance i = reviewerInstance;
+        if (i == null) throw new IOException("CdpBootstrap: reviewer instance is not prepared");
+        if (isInstanceRunning(i)) return;
+        startInstance(i, startHeadless, startEnsureLogin, i.allowReuseSession, config.getCdpReviewerTabId());
+    }
 
+    private void startInstance(Instance i, boolean headless, boolean ensureLogin, boolean allowReuse, String storedTabId)
+            throws IOException {
+        i.allowReuseSession = allowReuse;
+        if (i.chromeProcess != null && i.chromeProcess.isAlive()) return;
+        if (i.lock == null) acquireLock(i);
+        if (ensureLogin) emitStatus("Checking Qwen session...");
+        try { doStart(i, headless, ensureLogin, allowReuse, storedTabId); }
+        catch (IOException ex) { releaseLock(i); throw ex; }
+    }
+
+    private void doStart(Instance i, boolean headless, boolean ensureLogin, boolean allowReuse, String storedTabId)
+            throws IOException {
+        Path profile = i.profilePath;
+        boolean hasStored = storedTabId != null && !storedTabId.isEmpty();
+        PortOwner owner = ChromeProcessLauncher.inspectPort(i.port, profile);
         if (allowReuse && hasStored && owner.kind() == PortOwner.Kind.FRAMEWORK) {
-            CdpTabInfo storedTab = findTabOnPort(activeExec, activeRev);
-            if (storedTab != null && probeAdoptedLogin(storedTab)) {
-                AppLogger.info("CdpBootstrap.start: reusing existing framework Chrome (stored active tab present)");
-                this.chromeProcess = null;
-                this.session = new CdpSession(port);
-                this.loginHandler = new LoginFallbackHandler(port, profile.toString());
-                this.adoptedChromePid = owner.pid();
-                this.chromeAdopted = true;
+            CdpTabInfo storedTab = findTabOnPort(i, storedTabId);
+            if (storedTab != null && probeAdoptedLogin(i, storedTab)) {
+                AppLogger.info("CdpBootstrap.start: reusing existing framework Chrome on port " + i.port);
+                i.chromeProcess = null;
+                i.session = new CdpSession(i.port);
+                i.loginHandler = new LoginFallbackHandler(i.port, profile.toString());
+                i.adoptedChromePid = owner.pid();
+                i.chromeAdopted = true;
                 ChromeProcessLauncher.killFrameworkChromiumProcesses(profile, owner.pid());
                 return;
             }
             if (storedTab != null) AppLogger.info("CdpBootstrap.start: adopted Chrome not logged in; restarting fresh");
-            config.setCdpExecutorTabId("");
-            config.setCdpReviewerTabId("");
+            if (i.executorRole) config.setCdpExecutorTabId("");
+            else config.setCdpReviewerTabId("");
         }
-        this.adoptedChromePid = 0L;
-        this.chromeAdopted = false;
-
+        i.adoptedChromePid = 0L;
+        i.chromeAdopted = false;
         if (owner.kind() == PortOwner.Kind.FOREIGN) {
             throw new PortBusyException(
-                    "Port " + port + " held by non-framework process (PID " + owner.pid() + ")",
-                    owner.pid(), owner.commandLine());
+                    "Port " + i.port + " held by non-framework process (PID " + owner.pid() + ")",
+                    i.port, owner.pid(), owner.commandLine());
         }
-
         int killed = ChromeProcessLauncher.killFrameworkChromiumProcesses(profile, 0L);
         if (killed > 0) AppLogger.info("CdpBootstrap.start: killed " + killed + " orphan framework chrome process(es)");
         try { Thread.sleep(500L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-
-        owner = ChromeProcessLauncher.inspectPort(port);
+        owner = ChromeProcessLauncher.inspectPort(i.port, profile);
         if (owner.kind() == PortOwner.Kind.FOREIGN) {
             throw new PortBusyException(
-                    "Port " + port + " held by non-framework process (PID " + owner.pid() + ")",
-                    owner.pid(), owner.commandLine());
+                    "Port " + i.port + " held by non-framework process (PID " + owner.pid() + ")",
+                    i.port, owner.pid(), owner.commandLine());
         }
         if (owner.kind() == PortOwner.Kind.FRAMEWORK) {
             ChromeProcessLauncher.killPidTree(owner.pid());
             try { Thread.sleep(500L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
         }
-
-        chromeProcess = ChromeProcessLauncher.start(headless, port);
-        CdpHttpClient http = new CdpHttpClient(port);
-        if (!http.waitForPort(PORT_WAIT_MS)) throw new IOException("CDP port " + port + " did not open within " + PORT_WAIT_MS + " ms");
-        this.session = new CdpSession(port);
-        this.loginHandler = new LoginFallbackHandler(port, profile.toString());
+        i.chromeProcess = ChromeProcessLauncher.start(headless, i.port, profile);
+        CdpHttpClient http = new CdpHttpClient(i.port);
+        if (!http.waitForPort(PORT_WAIT_MS)) {
+            throw new IOException("CDP port " + i.port + " did not open within " + PORT_WAIT_MS + " ms");
+        }
+        i.session = new CdpSession(i.port);
+        i.loginHandler = new LoginFallbackHandler(i.port, profile.toString());
         if (ensureLogin && !isTestMode()) {
-            if (headless) ensureLoggedInOrRelogin();
-            else ensureLoggedInHeadful();
+            if (headless) ensureLoggedInOrRelogin(i);
+            else ensureLoggedInHeadful(i);
         }
     }
 
-    private CdpTabInfo findTabOnPort(String execId, String revId) {
+    private CdpTabInfo findTabOnPort(Instance i, String id) {
+        if (id == null || id.isEmpty()) return null;
         try {
-            CdpHttpClient http = new CdpHttpClient(port);
+            CdpHttpClient http = new CdpHttpClient(i.port);
             for (CdpTabInfo t : http.list()) {
-                if (execId != null && !execId.isEmpty() && execId.equals(t.id())) return t;
-                if (revId != null && !revId.isEmpty() && revId.equals(t.id())) return t;
+                if (id.equals(t.id())) return t;
             }
         } catch (Exception e) { AppLogger.warn("CdpBootstrap.findTabOnPort: " + e.getMessage()); }
         return null;
     }
 
-    private boolean probeAdoptedLogin(CdpTabInfo tab) {
+    private boolean probeAdoptedLogin(Instance i, CdpTabInfo tab) {
         CdpSession probeSession = null;
         CdpQwen probe = null;
         try {
-            probeSession = new CdpSession(port);
+            probeSession = new CdpSession(i.port);
             probe = new CdpQwen(probeSession, null, tab);
             return probe.checkLoggedIn();
         } catch (Exception e) {
@@ -222,109 +280,92 @@ public final class CdpBootstrap {
         }
     }
 
-    private void ensureLoggedInHeadful() throws IOException {
+    private void ensureLoggedInHeadful(Instance i) throws IOException {
         try {
-            CdpQwen probe = new CdpQwen(session, loginHandler);
-            try { probe.open(); } catch (Exception ex) { AppLogger.info("CdpBootstrap(headful): probe.open failed (expected when login is required): " + ex.getMessage()); }
+            CdpQwen probe = new CdpQwen(i.session, i.loginHandler);
+            try { probe.open(); } catch (Exception ex) {
+                AppLogger.info("CdpBootstrap(headful): probe.open failed (expected when login is required): "
+                        + ex.getMessage());
+            }
             boolean loggedIn = false;
             try { loggedIn = probe.checkLoggedIn(); } catch (Exception ignored) { }
             if (loggedIn) {
                 AppLogger.info("CdpBootstrap(headful): session valid");
-                emitStatus("Сессия Qwen активна.");
+                emitStatus("Qwen session is active.");
                 try { probe.closeActiveTab(); } catch (Exception ignored) { }
                 return;
             }
             AppLogger.info("CdpBootstrap(headful): not logged in; user must log in via visible window");
-            emitStatus("Окно авторизации Qwen открыто. Пожалуйста, войдите в аккаунт. Окно нельзя закрывать во время работы.");
+            emitStatus("Qwen login window is open. Please log in. Do not close the window while working.");
             long deadline = System.currentTimeMillis() + LOGIN_WAIT_MS;
             while (System.currentTimeMillis() < deadline) {
                 Thread.sleep(5_000L);
                 if (probe.checkLoggedIn()) {
                     AppLogger.info("CdpBootstrap(headful): login detected, continuing");
-                    emitStatus("Авторизация успешна!");
+                    emitStatus("Authorization successful.");
                     return;
                 }
             }
-            throw new IOException("Логин в Qwen не выполнен за 2 минуты. Нажмите Play для повторной попытки.");
+            throw new IOException("Qwen login was not completed within 2 minutes. Press Play to retry.");
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
-            try { stopChromeAndSession(); } catch (Exception ignored) { }
+            try { stopChromeAndSession(i); } catch (Exception ignored) { }
             throw new IOException("Login flow interrupted");
         }
     }
 
-    private synchronized void ensureLoggedInOrRelogin() throws IOException {
+    private synchronized void ensureLoggedInOrRelogin(Instance i) throws IOException {
         try {
-            CdpQwen probe = new CdpQwen(session, loginHandler);
-            // FIX33: probe.open may fail when login is required (input not found); do not propagate.
+            CdpQwen probe = new CdpQwen(i.session, i.loginHandler);
             boolean loggedIn = false;
             try {
                 probe.open();
                 loggedIn = probe.checkLoggedIn();
             } catch (Exception probeEx) {
-                AppLogger.info("CdpBootstrap: headless probe.open failed (expected when login is required): " + probeEx.getMessage());
+                AppLogger.info("CdpBootstrap: headless probe.open failed (expected when login is required): "
+                        + probeEx.getMessage());
                 try { loggedIn = probe.checkLoggedIn(); } catch (Exception ignored) { }
             }
             try { probe.closeActiveTab(); } catch (Exception ignored) { }
             if (loggedIn) {
                 AppLogger.info("CdpBootstrap: session valid, no relogin needed");
-                emitStatus("Сессия Qwen активна.");
+                emitStatus("Qwen session is active.");
                 return;
             }
-            AppLogger.info("CdpBootstrap: session missing, restarting headful Chrome for login (port " + port + ")");
-            emitStatus("Ожидайте, открывается окно авторизации Qwen. Пожалуйста, войдите в аккаунт.");
-            stopChromeAndSession();
-            PortOwner preHeadfulOwner = ChromeProcessLauncher.inspectPort(port);
-            AppLogger.info("CdpBootstrap.ensureLoggedInOrRelogin: port owner before headful = " + preHeadfulOwner.kind() + " pid=" + preHeadfulOwner.pid());
-            int hfKilled = ChromeProcessLauncher.killFrameworkChromiumProcesses(ChromeProcessLauncher.resolveProfilePath(), 0L);
+            AppLogger.info("CdpBootstrap: session missing, restarting headful Chrome for login (port " + i.port + ")");
+            emitStatus("Please wait, the Qwen login window is opening. Please log in.");
+            stopChromeAndSession(i);
+            PortOwner preHeadfulOwner = ChromeProcessLauncher.inspectPort(i.port, i.profilePath);
+            AppLogger.info("CdpBootstrap.ensureLoggedInOrRelogin: port owner before headful = "
+                    + preHeadfulOwner.kind() + " pid=" + preHeadfulOwner.pid());
+            int hfKilled = ChromeProcessLauncher.killFrameworkChromiumProcesses(i.profilePath, 0L);
             if (hfKilled > 0) AppLogger.info("CdpBootstrap.ensureLoggedInOrRelogin: extra kill before headful = " + hfKilled);
-            AppLogger.info("CdpBootstrap.ensureLoggedInOrRelogin: starting headful Chrome (port " + port + ")");
-            chromeProcess = ChromeProcessLauncher.start(false, port);
-            CdpHttpClient http = new CdpHttpClient(port);
-            if (!http.waitForPort(PORT_WAIT_MS)) throw new IOException("Headful Chrome did not open on port " + port);
-            session = new CdpSession(port);
-
-            CdpQwen headfulProbe = new CdpQwen(session, loginHandler);
-
-            // FIX33: headfulProbe.open may fail when login is required; forced navigate below still works.
+            AppLogger.info("CdpBootstrap.ensureLoggedInOrRelogin: starting headful Chrome (port " + i.port + ")");
+            i.chromeProcess = ChromeProcessLauncher.start(false, i.port, i.profilePath);
+            CdpHttpClient http = new CdpHttpClient(i.port);
+            if (!http.waitForPort(PORT_WAIT_MS)) throw new IOException("Headful Chrome did not open on port " + i.port);
+            i.session = new CdpSession(i.port);
+            CdpQwen headfulProbe = new CdpQwen(i.session, i.loginHandler);
             try {
                 headfulProbe.open();
             } catch (Exception headfulOpenEx) {
-                AppLogger.info("CdpBootstrap: headfulProbe.open failed (expected when login is required): " + headfulOpenEx.getMessage());
+                AppLogger.info("CdpBootstrap: headfulProbe.open failed (expected when login is required): "
+                        + headfulOpenEx.getMessage());
             }
-
-
-
-            // FIX31: verify headful tab is on Qwen; otherwise force navigate.
-
             try {
-
                 Thread.sleep(2000L);
-
                 String headfulUrl = headfulProbe.evaluate("String(location.href)");
-
                 AppLogger.info("CdpBootstrap.ensureLoggedInOrRelogin: headful URL after open = " + headfulUrl);
-
                 if (headfulUrl == null || !headfulUrl.contains(QWEN_HOST)) {
-
-                    AppLogger.warn("CdpBootstrap.ensureLoggedInOrRelogin: headful tab not on Qwen; forcing navigate to " + "https://chat.qwen.ai/");
-
+                    AppLogger.warn("CdpBootstrap.ensureLoggedInOrRelogin: headful tab not on Qwen; forcing navigate");
                     try { headfulProbe.navigate("https://chat.qwen.ai/"); } catch (Exception ignored) { }
-
                     Thread.sleep(3000L);
-
                     String afterNav = headfulProbe.evaluate("String(location.href)");
-
                     AppLogger.info("CdpBootstrap.ensureLoggedInOrRelogin: headful URL after forced navigate = " + afterNav);
-
                 }
-
             } catch (Exception headfulEx) {
-
                 AppLogger.warn("CdpBootstrap.ensureLoggedInOrRelogin: headful URL check failed: " + headfulEx.getMessage());
-
             }
-
             long deadline = System.currentTimeMillis() + LOGIN_WAIT_MS;
             long lastLog = System.currentTimeMillis();
             boolean loggedInAfterWait = false;
@@ -334,234 +375,150 @@ public final class CdpBootstrap {
                 if (stillOk) { loggedInAfterWait = true; break; }
                 long now = System.currentTimeMillis();
                 if (now - lastLog >= 5_000L) {
-                    AppLogger.info("CdpBootstrap: still waiting for login (port " + port + ") loggedIn=" + stillOk);
+                    AppLogger.info("CdpBootstrap: still waiting for login (port " + i.port + ") loggedIn=" + stillOk);
                     lastLog = now;
                 }
             }
-
-            stopChromeAndSession();
-
+            stopChromeAndSession(i);
             if (!loggedInAfterWait) {
-
-                emitStatus("Логин не выполнен за 2 минуты. Окно авторизации закрыто. Нажмите Play, чтобы попробовать снова.");
-
-                throw new IOException("Логин в Qwen не выполнен за 2 минуты. Окно авторизации закрыто. Нажмите Play для повторной попытки.");
-
+                emitStatus("Login was not completed within 2 minutes. The login window is closed. Press Play to retry.");
+                throw new IOException("Qwen login was not completed within 2 minutes. Press Play to retry.");
             }
-
-            AppLogger.info("CdpBootstrap: login restored, restarting headless Chrome (port " + port + ")");
-            emitStatus("Авторизация успешна!");
-            PortOwner preHeadlessOwner = ChromeProcessLauncher.inspectPort(port);
-            AppLogger.info("CdpBootstrap.ensureLoggedInOrRelogin: port owner before headless restore = " + preHeadlessOwner.kind() + " pid=" + preHeadlessOwner.pid());
-            int hlKilled = ChromeProcessLauncher.killFrameworkChromiumProcesses(ChromeProcessLauncher.resolveProfilePath(), 0L);
-            if (hlKilled > 0) AppLogger.info("CdpBootstrap.ensureLoggedInOrRelogin: extra kill before headless restore = " + hlKilled);
-            AppLogger.info("CdpBootstrap.ensureLoggedInOrRelogin: starting headless restore (port " + port + ")");
-            chromeProcess = ChromeProcessLauncher.start(true, port);
-            http = new CdpHttpClient(port);
-            if (!http.waitForPort(PORT_WAIT_MS)) throw new IOException("Headless restart did not open port " + port);
-            session = new CdpSession(port);
+            AppLogger.info("CdpBootstrap: login restored, restarting headless Chrome (port " + i.port + ")");
+            emitStatus("Authorization successful.");
+            PortOwner preHeadlessOwner = ChromeProcessLauncher.inspectPort(i.port, i.profilePath);
+            AppLogger.info("CdpBootstrap.ensureLoggedInOrRelogin: port owner before headless restore = "
+                    + preHeadlessOwner.kind() + " pid=" + preHeadlessOwner.pid());
+            int hlKilled = ChromeProcessLauncher.killFrameworkChromiumProcesses(i.profilePath, 0L);
+            if (hlKilled > 0) {
+                AppLogger.info("CdpBootstrap.ensureLoggedInOrRelogin: extra kill before headless restore = " + hlKilled);
+            }
+            AppLogger.info("CdpBootstrap.ensureLoggedInOrRelogin: starting headless restore (port " + i.port + ")");
+            i.chromeProcess = ChromeProcessLauncher.start(true, i.port, i.profilePath);
+            http = new CdpHttpClient(i.port);
+            if (!http.waitForPort(PORT_WAIT_MS)) throw new IOException("Headless restart did not open port " + i.port);
+            i.session = new CdpSession(i.port);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
-            // FIX33: kill Chrome on failure.
-            try { stopChromeAndSession(); } catch (Exception ignored) { }
+            try { stopChromeAndSession(i); } catch (Exception ignored) { }
             throw new IOException("Login flow interrupted");
         } catch (IOException e) {
             throw e;
         } catch (Exception e) {
-            // FIX33: kill Chrome on failure.
-            try { stopChromeAndSession(); } catch (Exception ignored) { }
+            try { stopChromeAndSession(i); } catch (Exception ignored) { }
             throw new IOException("Login flow failed: " + e.getMessage(), e);
         }
     }
 
-
-    private void stopChromeAndSession() {
-
+    private void stopChromeAndSession(Instance i) {
         long deadPid = 0L;
-
-        try { if (chromeProcess != null) deadPid = chromeProcess.pid(); } catch (Exception ignored) { }
-
-
-
-        // Graceful shutdown: Browser.close via CDP lets Chrome flush cookies
-
-        // (Default/Network/Cookies sqlite), WAL files, and session state.
-
-        // Without this, on Windows p.destroy() maps to TerminateProcess;
-
-        // Network Service is killed without flush and Cookies are lost on
-
-        // the next headless restart (symptom: url=sign_in after headful login).
-
+        try { if (i.chromeProcess != null) deadPid = i.chromeProcess.pid(); } catch (Exception ignored) { }
         boolean browserCloseSent = false;
-
-        if (session != null) {
-
+        if (i.session != null) {
             try {
-
-                session.browserClose();
-
+                i.session.browserClose();
                 browserCloseSent = true;
-
                 AppLogger.info("CdpBootstrap.stopChromeAndSession: Browser.close sent");
-
             } catch (Exception e) {
-
                 AppLogger.warn("CdpBootstrap.stopChromeAndSession: Browser.close failed: " + e.getMessage());
-
             }
-
         }
-
-
-
-        // Wait up to 5 s for graceful exit after Browser.close.
-
-        if (chromeProcess != null) {
-
+        if (i.chromeProcess != null) {
             boolean gracefulExit = false;
-
             try {
-
-                gracefulExit = chromeProcess.waitFor(5, TimeUnit.SECONDS);
-
+                gracefulExit = i.chromeProcess.waitFor(5, TimeUnit.SECONDS);
             } catch (InterruptedException ie) {
-
                 Thread.currentThread().interrupt();
-
             }
-
             if (gracefulExit) {
-
                 AppLogger.info("CdpBootstrap.stopChromeAndSession: chrome graceful exit confirmed (pid=" + deadPid + ")");
-
             } else if (browserCloseSent) {
-
-                AppLogger.warn("CdpBootstrap.stopChromeAndSession: chrome still alive 5 s after Browser.close (pid=" + deadPid + "); forcing stop");
-
+                AppLogger.warn("CdpBootstrap.stopChromeAndSession: chrome still alive 5 s after Browser.close (pid="
+                        + deadPid + "); forcing stop");
             }
-
         }
-
-
-
-        // Close WebSocket session (may already be closed after Browser.close).
-
-        try { if (session != null) session.close(); } catch (Exception ignored) { }
-
-        session = null;
-
-
-
-        // Force-stop if not exited gracefully.
-
+        try { if (i.session != null) i.session.close(); } catch (Exception ignored) { }
+        i.session = null;
         try {
-
-            if (chromeProcess != null && chromeProcess.isAlive()) {
-
-                ChromeProcessLauncher.stop(chromeProcess);
-
+            if (i.chromeProcess != null && i.chromeProcess.isAlive()) {
+                ChromeProcessLauncher.stop(i.chromeProcess);
             }
-
         } catch (Exception ignored) { }
-
-        chromeProcess = null;
-
-
-
-        // Kill any leftover framework children (renderer, GPU, Network Service).
-
-        int remaining = ChromeProcessLauncher.killFrameworkChromiumProcesses(ChromeProcessLauncher.resolveProfilePath(), 0L);
-
+        i.chromeProcess = null;
+        int remaining = ChromeProcessLauncher.killFrameworkChromiumProcesses(i.profilePath, 0L);
         if (remaining > 0) {
-
-            AppLogger.info("CdpBootstrap.stopChromeAndSession: killed " + remaining + " leftover chrome process(es) after stop (launcher pid=" + deadPid + ")");
-
+            AppLogger.info("CdpBootstrap.stopChromeAndSession: killed " + remaining
+                    + " leftover chrome process(es) after stop (launcher pid=" + deadPid + ")");
         } else {
-
             AppLogger.info("CdpBootstrap.stopChromeAndSession: no leftover framework chrome (launcher pid=" + deadPid + ")");
-
         }
-
-        Path lockPath = ChromeProcessLauncher.resolveProfilePath().resolve("SingletonLock");
-
+        Path lockPath = i.profilePath.resolve("SingletonLock");
         if (Files.exists(lockPath)) {
-
             AppLogger.info("CdpBootstrap.stopChromeAndSession: SingletonLock present before sleep; forcing delete");
-
-            try { Files.deleteIfExists(lockPath); } catch (Exception ex) { AppLogger.warn("stopChromeAndSession: SingletonLock delete failed: " + ex.getMessage()); }
-
+            try { Files.deleteIfExists(lockPath); } catch (Exception ex) {
+                AppLogger.warn("stopChromeAndSession: SingletonLock delete failed: " + ex.getMessage());
+            }
         } else {
-
             AppLogger.info("CdpBootstrap.stopChromeAndSession: SingletonLock clean");
-
         }
-
         try { Thread.sleep(2000L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-
     }
 
-
     public synchronized CdpQwen openExecutor() throws Exception {
-        ensureStarted();
+        Instance i = exec();
+        ensureStarted(i);
         String stored = config.getCdpExecutorTabId();
-        if (allowReuseSession && !stored.isEmpty()) {
-            CdpTabInfo existing = findTabById(stored);
+        if (i.allowReuseSession && !stored.isEmpty()) {
+            CdpTabInfo existing = findTabById(i, stored);
             if (existing != null) {
                 AppLogger.info("CdpBootstrap.openExecutor: adopting stored tab " + stored);
-                executor = new CdpQwen(session, loginHandler, existing);
-                ensureModelGate(executor, "openExecutor(adopt)");
-                executorTabInfo = existing;
-                // A1-focus-preservation-comment (activateTab skipped: focus preservation)
-                return executor;
+                i.executor = new CdpQwen(i.session, i.loginHandler, existing);
+                ensureModelGate(i.executor, "openExecutor(adopt)");
+                i.executorTabInfo = existing;
+                return i.executor;
             }
             config.setCdpExecutorTabId("");
         }
-        if (executor != null || executorTabInfo != null) closeExecutor();
-        executor = openRole();
-        executorTabInfo = executor.activeTabInfo();
-        if (executorTabInfo != null) {
-            // A1-focus-preservation-comment (activateTab skipped: focus preservation)
-            config.setCdpExecutorTabId(executorTabInfo.id());
+        if (i.executor != null || i.executorTabInfo != null) closeExecutor();
+        i.executor = openRole(i);
+        i.executorTabInfo = i.executor.activeTabInfo();
+        if (i.executorTabInfo != null) {
+            config.setCdpExecutorTabId(i.executorTabInfo.id());
         }
-        return executor;
+        return i.executor;
     }
 
     public synchronized CdpQwen openReviewer() throws Exception {
-        ensureStarted();
+        if (productionTopology) launchReviewerInstance();
+        Instance i = rev();
+        ensureStarted(i);
         String stored = config.getCdpReviewerTabId();
-        if (allowReuseSession && !stored.isEmpty()) {
-            CdpTabInfo existing = findTabById(stored);
+        if (i.allowReuseSession && !stored.isEmpty()) {
+            CdpTabInfo existing = findTabById(i, stored);
             if (existing != null) {
                 AppLogger.info("CdpBootstrap.openReviewer: adopting stored tab " + stored);
-                reviewer = new CdpQwen(session, loginHandler, existing);
-                ensureModelGate(reviewer, "openReviewer(adopt)");
-                reviewerTabInfo = existing;
-                // A1-focus-preservation-comment (activateTab skipped: focus preservation)
-                return reviewer;
+                i.reviewer = new CdpQwen(i.session, i.loginHandler, existing);
+                ensureModelGate(i.reviewer, "openReviewer(adopt)");
+                i.reviewerTabInfo = existing;
+                return i.reviewer;
             }
             config.setCdpReviewerTabId("");
         }
-        if (reviewer != null || reviewerTabInfo != null) closeReviewer();
-        reviewer = openRole();
-        reviewerTabInfo = reviewer.activeTabInfo();
-        if (reviewerTabInfo != null) {
-            // A1-focus-preservation-comment (activateTab skipped: focus preservation)
-            config.setCdpReviewerTabId(reviewerTabInfo.id());
+        if (i.reviewer != null || i.reviewerTabInfo != null) closeReviewer();
+        i.reviewer = openRole(i);
+        i.reviewerTabInfo = i.reviewer.activeTabInfo();
+        if (i.reviewerTabInfo != null) {
+            config.setCdpReviewerTabId(i.reviewerTabInfo.id());
         }
-        return reviewer;
+        return i.reviewer;
     }
 
-    private CdpTabInfo findTabById(String id) {
-        if (id == null || id.isEmpty() || session == null) return null;
-        for (CdpTabInfo t : session.listTabs()) if (id.equals(t.id())) return t;
+    private CdpTabInfo findTabById(Instance i, String id) {
+        if (i == null || id == null || id.isEmpty() || i.session == null) return null;
+        for (CdpTabInfo t : i.session.listTabs()) if (id.equals(t.id())) return t;
         return null;
     }
 
-    /**
-     * Model gate (D29): the displayed model is per-chat state, so every open and every stored-tab
-     * adopt re-selects the target model. Failure is a blocker, never a silent wrong-model session.
-     */
     private void ensureModelGate(CdpQwen ds, String context) {
         if (!ds.ensureModel(QwenSelectors.MODEL_NAME_QWEN4_MAX)) {
             throw new IllegalStateException("CdpBootstrap." + context + ": model gate failed, "
@@ -569,8 +526,8 @@ public final class CdpBootstrap {
         }
     }
 
-    private CdpQwen openRole() throws Exception {
-        CdpQwen ds = new CdpQwen(session, loginHandler);
+    private CdpQwen openRole(Instance i) throws Exception {
+        CdpQwen ds = new CdpQwen(i.session, i.loginHandler);
         ds.open();
         ds.waitForInput(INPUT_WAIT_MS);
         ensureModelGate(ds, "openRole");
@@ -578,107 +535,114 @@ public final class CdpBootstrap {
     }
 
     public synchronized void closeExecutor() {
-        CdpTabInfo tab = executorTabInfo; executorTabInfo = null;
-        CdpQwen ex = executor; executor = null;
-        if (tab != null && session != null) { try { session.closeTab(tab); } catch (Exception ignored) { } }
+        Instance i = exec();
+        if (i == null) { config.setCdpExecutorTabId(""); return; }
+        CdpTabInfo tab = i.executorTabInfo; i.executorTabInfo = null;
+        CdpQwen ex = i.executor; i.executor = null;
+        if (tab != null && i.session != null) { try { i.session.closeTab(tab); } catch (Exception ignored) { } }
         if (ex != null) { try { ex.closeActiveTab(); } catch (Exception ignored) { } }
         config.setCdpExecutorTabId("");
     }
 
     public synchronized void closeReviewer() {
-        CdpTabInfo tab = reviewerTabInfo; reviewerTabInfo = null;
-        CdpQwen rev = reviewer; reviewer = null;
-        if (tab != null && session != null) { try { session.closeTab(tab); } catch (Exception ignored) { } }
+        Instance i = rev();
+        if (i == null) { config.setCdpReviewerTabId(""); return; }
+        CdpTabInfo tab = i.reviewerTabInfo; i.reviewerTabInfo = null;
+        CdpQwen rev = i.reviewer; i.reviewer = null;
+        if (tab != null && i.session != null) { try { i.session.closeTab(tab); } catch (Exception ignored) { } }
         if (rev != null) { try { rev.closeActiveTab(); } catch (Exception ignored) { } }
         config.setCdpReviewerTabId("");
     }
 
+    public synchronized void stopAndClose() {
+        try { closeReviewer(); } catch (Exception ignored) { }
+        try { closeExecutor(); } catch (Exception ignored) { }
+        if (productionTopology) {
+            stopInstance(reviewerInstance);
+            stopInstance(executorInstance);
+        } else {
+            stopInstance(instance());
+        }
+    }
 
+    private void stopInstance(Instance i) {
+        if (i == null) return;
+        try {
+            if (i.session != null && i.chromeProcess != null) {
+                CdpHttpClient http = new CdpHttpClient(i.port);
+                int forcedClosed = 0;
+                List<CdpTabInfo> remaining = http.list();
+                for (CdpTabInfo t : remaining) {
+                    String url = t.url() == null ? "" : t.url();
+                    if (url.contains(QWEN_HOST)) { if (http.closeTab(t.id())) forcedClosed++; }
+                }
+                if (forcedClosed > 0) {
+                    AppLogger.info("CdpBootstrap.stop: force-closed " + forcedClosed + " leftover qwen tab(s)");
+                } else {
+                    AppLogger.info("CdpBootstrap.stop: no leftover qwen tabs");
+                }
+            } else if (i.session != null) {
+                AppLogger.info("CdpBootstrap.stop: adopted Chrome left running (no owned process)");
+            }
+        } catch (Exception e) {
+            AppLogger.warn("CdpBootstrap.stop: leftover scan failed: " + e.getMessage());
+        }
+        if (i.chromeProcess != null) {
+            stopChromeAndSession(i);
+        } else {
+            if (i.chromeAdopted && i.session != null) {
+                try {
+                    i.session.browserClose();
+                    AppLogger.info("CdpBootstrap.stop: Browser.close sent for adopted Chrome pid=" + i.adoptedChromePid);
+                } catch (Exception e) {
+                    AppLogger.warn("CdpBootstrap.stop: Browser.close failed for adopted Chrome: " + e.getMessage());
+                }
+                if (!i.session.waitForDisconnect(5000L)) {
+                    try {
+                        ChromeProcessLauncher.killPidTree(i.adoptedChromePid);
+                        AppLogger.warn("CdpBootstrap.stop: adopted Chrome pid=" + i.adoptedChromePid
+                                + " did not exit within 5s; killed");
+                    } catch (Exception e) {
+                        AppLogger.warn("CdpBootstrap.stop: fallback kill failed: " + e.getMessage());
+                    }
+                }
+            }
+            if (i.session != null) { try { i.session.close(); } catch (Exception ignored) { } i.session = null; }
+        }
+        i.adoptedChromePid = 0L;
+        i.chromeAdopted = false;
+        releaseLock(i);
+    }
 
-    public synchronized void stopAndClose() {
-
-        try { closeReviewer(); } catch (Exception ignored) { }
-
-        try { closeExecutor(); } catch (Exception ignored) { }
-
-        try {
-            if (session != null && chromeProcess != null) {
-                CdpHttpClient http = new CdpHttpClient(port);
-                int forcedClosed = 0;
-                List<CdpTabInfo> remaining = http.list();
-                for (CdpTabInfo t : remaining) {
-                    String url = t.url() == null ? "" : t.url();
-                    if (url.contains(QWEN_HOST)) { if (http.closeTab(t.id())) forcedClosed++; }
-                }
-                if (forcedClosed > 0) AppLogger.info("CdpBootstrap.stop: force-closed " + forcedClosed + " leftover qwen tab(s)");
-                else AppLogger.info("CdpBootstrap.stop: no leftover qwen tabs");
-            } else if (session != null) {
-                AppLogger.info("CdpBootstrap.stop: adopted Chrome left running (no owned process)");
-            }
-        } catch (Exception e) {
-            AppLogger.warn("CdpBootstrap.stop: leftover scan failed: " + e.getMessage());
-        }
-
-        if (chromeProcess != null) {
-            // Owned Chrome: graceful close (Browser.close) + force fallback + orphan cleanup.
-            stopChromeAndSession();
-        } else {
-            // Step 2.1.5 (AUD-57): adopted Chrome must also be gracefully closed.
-            if (chromeAdopted && session != null) {
-                try {
-                    session.browserClose();
-                    AppLogger.info("CdpBootstrap.stop: Browser.close sent for adopted Chrome pid=" + adoptedChromePid);
-                } catch (Exception e) {
-                    AppLogger.warn("CdpBootstrap.stop: Browser.close failed for adopted Chrome: " + e.getMessage());
-                }
-                if (!session.waitForDisconnect(5000L)) {
-                    try {
-                        ChromeProcessLauncher.killPidTree(adoptedChromePid);
-                        AppLogger.warn("CdpBootstrap.stop: adopted Chrome pid=" + adoptedChromePid + " did not exit within 5s; killed");
-                    } catch (Exception e) {
-                        AppLogger.warn("CdpBootstrap.stop: fallback kill failed: " + e.getMessage());
-                    }
-                }
-            }
-            if (session != null) { try { session.close(); } catch (Exception ignored) { } session = null; }
-        }
-
-        adoptedChromePid = 0L;
-        chromeAdopted = false;
-
-        releaseLock();
-
-    }
-    /**
-     * STOP semantic: pipeline paused. Reviewer tab closed. Executor tab + Chrome
-     * process + config.cdp.executor.tabId preserved for resume-from-stop.
-     */
     public synchronized void pauseForStop() {
         try { closeReviewer(); } catch (Exception ignored) { }
+        if (productionTopology) {
+            try { stopInstance(reviewerInstance); } catch (Exception ignored) { }
+        }
         String tabId = "";
         try { tabId = (config != null) ? config.getCdpExecutorTabId() : ""; } catch (Exception ignored) { }
         AppLogger.info("CdpBootstrap.pauseForStop: reviewer closed, executor preserved (tabId=" + tabId + ")");
     }
 
-    /** Alias for callers using the old name. */
     public synchronized void stop() { stopAndClose(); }
 
-    /** App exit: only release lock; Chrome persists for next-session adoption. */
     public void releaseOnExit() {
         releaseLock();
     }
 
     public synchronized boolean isReviewerTabOpen() {
-        if (reviewerTabInfo == null || session == null) return false;
-        String id = reviewerTabInfo.id();
-        for (CdpTabInfo t : session.listTabs()) if (id.equals(t.id())) return true;
+        Instance i = rev();
+        if (i == null || i.reviewerTabInfo == null || i.session == null) return false;
+        String id = i.reviewerTabInfo.id();
+        for (CdpTabInfo t : i.session.listTabs()) if (id.equals(t.id())) return true;
         return false;
     }
 
     public synchronized boolean isExecutorTabOpen() {
-        if (executorTabInfo == null || session == null) return false;
-        String id = executorTabInfo.id();
-        for (CdpTabInfo t : session.listTabs()) if (id.equals(t.id())) return true;
+        Instance i = exec();
+        if (i == null || i.executorTabInfo == null || i.session == null) return false;
+        String id = i.executorTabInfo.id();
+        for (CdpTabInfo t : i.session.listTabs()) if (id.equals(t.id())) return true;
         return false;
     }
 
@@ -690,12 +654,6 @@ public final class CdpBootstrap {
         // A1-noop-activateTab-marker
     }
 
-    /**
-     * AUD-56 partial fix: ensures the tracked executor tab exists, closes the previous
-     * tracked tab first, then opens a fresh executor. Verify confirms only tracked-tab
-     * presence; it does NOT poll listTabs for actual tab closure and does NOT count
-     * executor tabs. Full one-tab-per-role invariant is deferred (N-25/N-29).
-     */
     public synchronized void ensureExecutorTabFresh() throws Exception {
         try {
             if (isExecutorTabOpen()) { closeExecutor(); }
@@ -708,45 +666,41 @@ public final class CdpBootstrap {
         }
     }
 
-    public CdpQwen executor() { return executor; }
-    public CdpQwen reviewer() { return reviewer; }
+    public CdpQwen executor() {
+        Instance i = exec();
+        return i == null ? null : i.executor;
+    }
 
-
-    /**
-
-     * Step 2.1.5 (R-18 variant B): "running" means we have a live session and
-
-     * either an owned, alive chromeProcess OR an adopted Chrome (chromeProcess == null).
-
-     * A null chromeProcess is the marker of the adopt-path (reuse-branch of doStart);
-
-     * non-adopted paths always have a live process. Any doubt -> false.
-
-     */
+    public CdpQwen reviewer() {
+        Instance i = rev();
+        return i == null ? null : i.reviewer;
+    }
 
     public synchronized boolean isRunning() {
-
-        if (session == null) return false;
-
-        if (!session.isConnected()) return false;
-
-        if (chromeProcess == null) return true;
-
-        return chromeProcess.isAlive();
-
+        return isInstanceRunning(exec());
     }
 
-
-
-    public synchronized CdpTabInfo executorTabInfo() { return executorTabInfo; }
-
-    public synchronized CdpTabInfo reviewerTabInfo() { return reviewerTabInfo; }
-
-    private void ensureStarted() throws IOException {
-        if (session == null) throw new IOException("CdpBootstrap is not started; call start() first");
+    private boolean isInstanceRunning(Instance i) {
+        if (i == null || i.session == null) return false;
+        if (!i.session.isConnected()) return false;
+        if (i.chromeProcess == null) return true;
+        return i.chromeProcess.isAlive();
     }
 
-    // FIX34: test mode = running under Surefire (mvn test). Login flow (headful Chrome) must not open.
+    public synchronized CdpTabInfo executorTabInfo() {
+        Instance i = exec();
+        return i == null ? null : i.executorTabInfo;
+    }
+
+    public synchronized CdpTabInfo reviewerTabInfo() {
+        Instance i = rev();
+        return i == null ? null : i.reviewerTabInfo;
+    }
+
+    private void ensureStarted(Instance i) throws IOException {
+        if (i == null || i.session == null) throw new IOException("CdpBootstrap is not started; call start() first");
+    }
+
     private static boolean isTestMode() {
         try {
             if (System.getProperty("surefire.test.class.path") != null) return true;
@@ -760,8 +714,8 @@ public final class CdpBootstrap {
         return false;
     }
 
-    private void acquireLock() throws IOException {
-        Path lockPath = Path.of(LOCK_FILE).toAbsolutePath().normalize();
+    private void acquireLock(Instance i) throws IOException {
+        Path lockPath = Path.of("agent/cache/cdp-" + i.port + ".lock").toAbsolutePath().normalize();
         Files.createDirectories(lockPath.getParent());
         FileChannel ch = FileChannel.open(lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
         FileLock l = ch.tryLock();
@@ -769,21 +723,28 @@ public final class CdpBootstrap {
             String holder = "";
             try { holder = Files.readString(lockPath).trim(); } catch (Exception ignored) { }
             try { ch.close(); } catch (Exception ignored) { }
-            throw new IOException("Another Deepthic instance holds " + LOCK_FILE + " (PID " + holder + "). Close it first.");
+            throw new IOException("Another Deepthic instance holds " + lockPath + " (PID " + holder + "). Close it first.");
         }
         ch.truncate(0L);
-        ch.write(java.nio.ByteBuffer.wrap((String.valueOf(ProcessHandle.current().pid()) + System.lineSeparator()).getBytes(StandardCharsets.UTF_8)));
+        ch.write(java.nio.ByteBuffer.wrap((String.valueOf(ProcessHandle.current().pid())
+                + System.lineSeparator()).getBytes(StandardCharsets.UTF_8)));
         ch.force(true);
-        lockChannel = ch;
-        lock = l;
+        i.lockChannel = ch;
+        i.lock = l;
+    }
+
+    private void releaseLock(Instance i) {
+        if (i == null) return;
+        try { if (i.lock != null) i.lock.release(); } catch (Exception ignored) { }
+        try { if (i.lockChannel != null) i.lockChannel.close(); } catch (Exception ignored) { }
+        try { Files.deleteIfExists(Path.of("agent/cache/cdp-" + i.port + ".lock")); } catch (Exception ignored) { }
+        i.lock = null;
+        i.lockChannel = null;
     }
 
     private void releaseLock() {
-        try { if (lock != null) lock.release(); } catch (Exception ignored) { }
-        try { if (lockChannel != null) lockChannel.close(); } catch (Exception ignored) { }
-        try { Files.deleteIfExists(Path.of(LOCK_FILE)); } catch (Exception ignored) { }
-        lock = null;
-        lockChannel = null;
+        releaseLock(executorInstance);
+        releaseLock(reviewerInstance);
     }
 
     public static void killOrphan(int port) {

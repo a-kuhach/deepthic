@@ -29,7 +29,11 @@ public final class ChromeProcessLauncher {
     private ChromeProcessLauncher() {}
 
     public static Path resolveProfilePath() {
-        return Path.of(PROFILE_DIR).toAbsolutePath().normalize();
+        return resolveProfilePath(Path.of(PROFILE_DIR));
+    }
+
+    public static Path resolveProfilePath(Path profileDir) {
+        return profileDir.toAbsolutePath().normalize();
     }
 
 
@@ -43,8 +47,11 @@ public final class ChromeProcessLauncher {
 
 
     public static Process start(boolean headless, int port) throws IOException {
+        return start(headless, port, resolveProfilePath());
+    }
 
-        Path profilePath = resolveProfilePath();
+    public static Process start(boolean headless, int port, Path profileDir) throws IOException {
+        Path profilePath = profileDir.toAbsolutePath().normalize();
 
         AppLogger.info("ChromeProcessLauncher.start: headless=" + headless + ", isTestMode=" + isTestMode() + ", deepthic.test=" + System.getProperty("deepthic.test", "not-set"));
 
@@ -98,6 +105,51 @@ public final class ChromeProcessLauncher {
 
     }
 
+
+    /**
+     * S2 2.2.2 captcha fix: plain headful Chrome for the MANUAL add-profile login.
+     * No CDP port, no remote-allow-origins, no no-startup-window, no AutomationControlled flag:
+     * the Aliyun WAF slider rejects verification while a CDP port is attached (user-approved 2026-12-16).
+     * The URL is a positional argument so the window opens directly on the Qwen root.
+     */
+    public static Process startPlain(Path profileDir, String url) throws IOException {
+        Path profilePath = profileDir.toAbsolutePath().normalize();
+        Files.createDirectories(profilePath);
+        List<String> args = buildPlainArgs(profilePath, url);
+        AppLogger.info("ChromeProcessLauncher.startPlain: chrome cmd = " + String.join(" ", args));
+        ProcessBuilder pb = new ProcessBuilder(args);
+        pb.redirectOutput(ProcessBuilder.Redirect.DISCARD);
+        pb.redirectError(ProcessBuilder.Redirect.DISCARD);
+        Process p = pb.start();
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            try {
+                if (p.isAlive()) {
+                    new ProcessBuilder("taskkill", "/F", "/T", "/PID", String.valueOf(p.pid()))
+                            .start().waitFor(5, TimeUnit.SECONDS);
+                    p.destroyForcibly();
+                }
+            } catch (Exception ignored) { }
+        }, "chrome-shutdown-plain-" + p.pid()));
+        return p;
+    }
+
+    static List<String> buildPlainArgs(Path profilePath, String url) {
+        List<String> args = new ArrayList<>();
+        args.add(resolveChromePath());
+        args.add("--user-data-dir=" + profilePath);
+        args.add("--no-first-run");
+        args.add("--no-default-browser-check");
+        args.add("--disable-sync");
+        args.add("--disable-backgrounding-occluded-windows");
+        args.add("--disable-renderer-backgrounding");
+        args.add("--disable-features=CalculateNativeWinOcclusion");
+        args.add("--hide-crash-restore-bubble");
+        args.add("--disable-session-crashed-bubble");
+        args.add("--window-size=1600,1000");
+        args.add("--start-maximized");
+        args.add(url);
+        return args;
+    }
 
     static List<String> buildArgs(boolean headless, int port, Path profilePath) {
         List<String> args = new ArrayList<>();
@@ -264,6 +316,10 @@ public final class ChromeProcessLauncher {
     }
 
     public static PortOwner inspectPort(int port) {
+        return inspectPort(port, resolveProfilePath());
+    }
+
+    public static PortOwner inspectPort(int port, Path profileDir) {
         String script =
                 "$conn = Get-NetTCPConnection -LocalPort " + port + " -ErrorAction SilentlyContinue | Select-Object -First 1;" +
                 "if (-not $conn) { Write-Output 'FREE'; exit }" +
@@ -283,7 +339,7 @@ public final class ChromeProcessLauncher {
             else if (t.equals("FREE")) return PortOwner.free();
         }
         if (pid == 0L) return PortOwner.free();
-        Path profile = resolveProfilePath();
+        Path profile = profileDir.toAbsolutePath().normalize();
         boolean isOurs = cmd.toLowerCase().contains("chrome.exe") && cmd.contains("--user-data-dir=" + profile);
         return isOurs ? PortOwner.framework(pid, cmd) : PortOwner.foreign(pid, cmd);
     }
@@ -341,11 +397,13 @@ public final class ChromeProcessLauncher {
     }
 
     public static final class PortBusyException extends IOException {
+        private final int port;
         private final long pid;
         private final String commandLine;
-        public PortBusyException(String message, long pid, String commandLine) {
-            super(message); this.pid = pid; this.commandLine = commandLine;
+        public PortBusyException(String message, int port, long pid, String commandLine) {
+            super(message); this.port = port; this.pid = pid; this.commandLine = commandLine;
         }
+        public int port() { return port; }
         public long pid() { return pid; }
         public String commandLine() { return commandLine; }
     }
