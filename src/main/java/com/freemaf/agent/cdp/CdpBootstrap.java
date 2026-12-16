@@ -150,6 +150,9 @@ public final class CdpBootstrap {
             QwenProfilePool pool = poolForTest != null ? poolForTest : QwenProfilePool.production();
             pool.load();
             activePool = pool;
+            AppLogger.info("CdpBootstrap.start: pool accounts=" + pool.accounts().size()
+                    + " currentIndex=" + pool.currentIndex()
+                    + " nicknames=" + pool.accounts().stream().map(a -> a.nickname()).collect(java.util.stream.Collectors.joining(",")));
             if (pool.accounts().size() < 2) {
                 throw new IOException("CdpBootstrap.start: at least two Qwen accounts are required");
             }
@@ -210,6 +213,8 @@ public final class CdpBootstrap {
                 + " pid=" + owner.pid() + " cmd=" + owner.commandLine());
         if (allowReuse && hasStored && owner.kind() == PortOwner.Kind.FRAMEWORK) {
             CdpTabInfo storedTab = findTabOnPort(i, storedTabId);
+            AppLogger.info("CdpBootstrap.doStart: storedTabId=" + storedTabId
+                    + " found=" + (storedTab != null) + " port=" + i.port);
             if (storedTab != null && probeAdoptedLogin(i, storedTab)) {
                 AppLogger.info("CdpBootstrap.start: reusing existing framework Chrome on port " + i.port);
                 i.chromeProcess = null;

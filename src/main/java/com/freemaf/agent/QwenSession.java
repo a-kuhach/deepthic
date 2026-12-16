@@ -373,6 +373,8 @@ public AgentResponse getValidResponse(String prompt, List<File> files) throws Ex
             while (true) {
 
                 if (firstSend && files != null && !files.isEmpty()) {
+                AppLogger.info("QwenSession.getValidResponse: files=" + files.size()
+                        + " firstSend=" + firstSend);
 
                     try {
 
