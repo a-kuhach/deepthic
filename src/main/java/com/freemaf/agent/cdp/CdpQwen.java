@@ -47,6 +47,8 @@ public final class CdpQwen {
     private static final long POLL_INTERVAL_MS = 500L;
     // Dual-variant poll cadence (not a timeout): every dual wait is bounded by the caller deadline.
     private static final long DUAL_POLL_MS = 150L;
+    // R3: consecutive unchanged polls required before a dual card counts as finished (not a timeout).
+    static final int DUAL_STABLE_POLLS = 6;
 
     private static final int STABLE_ITERATIONS = 20;
     private static final int STABLE_ITERATIONS_WITH_BTN = 8;
@@ -63,6 +65,11 @@ public final class CdpQwen {
     private static final long MODEL_COMMIT_CAP_MS = 3000L;
     private static final long MODEL_STABLE_CAP_MS = 5000L;
     private static final int MODEL_PICK_ATTEMPTS = 3;
+
+    // R4 edit-resend cadence and per-operation caps (step 2.3R.5); every cap is at most 30 s.
+    private static final long EDIT_POLL_MS = 150L;
+    private static final long EDIT_COMPOSER_CAP_MS = 5000L;
+    private static final long EDIT_RESEND_ACCEPT_CAP_MS = 10000L;
 
 
 
@@ -1172,7 +1179,7 @@ int afterInsertLen = afterInsertText.length();
             try { bannerN = Integer.parseInt(bannerCount.trim()); } catch (Exception ignored) { }
             if (bannerN > 0) {
                 AppLogger.warn("CdpQwen.waitForResponse: quota banner detected (count=" + bannerN + "), short-circuiting");
-                throw new IllegalStateException("Qwen quota banner detected: " + QwenSelectors.QUOTA_BANNER + " present; generation limit reached");
+                throw new QuotaExceededException("Qwen quota banner detected: " + QwenSelectors.QUOTA_BANNER + " present; generation limit reached");
             }
 
             // Dual variants: collapse to a single answer before stabilization (step 1.4.2).
@@ -1237,6 +1244,111 @@ int afterInsertLen = afterInsertText.length();
         }
 
         throw new TimeoutException("response did not stabilize within " + timeoutMs + " ms [preCount=" + preCount + " cur=" + countAssistantMessages() + " lastLen=" + (last == null ? 0 : last.length()) + "]");
+    }
+
+    /**
+     * R4 quota fallback: re-sends the LAST OWN user message through its edit composer.
+     * Clicks the edit button under the last user message, waits for the edit composer,
+     * refreshes the pre-send baseline, then clicks Send INSIDE the edit composer (never
+     * the bottom composer). Attachments are preserved by the edit itself; no re-attach.
+     * The caller then invokes waitForResponse again WITHOUT a new sendMessage.
+     */
+    public void editResendLastUserMessage() {
+        String clickEdit = evaluate(editButtonClickExpr());
+        if (clickEdit == null || !clickEdit.startsWith("clicked")) {
+            throw new IllegalStateException("editResendLastUserMessage: edit button not clickable: " + clickEdit);
+        }
+        if (!waitEditComposerOpen()) {
+            throw new IllegalStateException("editResendLastUserMessage: edit composer did not open");
+        }
+        lastPreSendCount = countAssistantMessages();
+        String snapText = readLastResponseSignal();
+        lastPreSendText = (snapText == null) ? "" : snapText;
+        String clickSend = evaluate(editSendClickExpr());
+        if (clickSend == null || !clickSend.startsWith("clicked")) {
+            throw new IllegalStateException("editResendLastUserMessage: edit send not clickable: " + clickSend);
+        }
+        if (!waitEditResendAccepted()) {
+            throw new IllegalStateException("editResendLastUserMessage: edit-resend not accepted by the site");
+        }
+        AppLogger.info("CdpQwen.editResendLastUserMessage: accepted; preCount=" + lastPreSendCount
+                + " preLen=" + lastPreSendText.length());
+    }
+
+    private String editButtonClickExpr() {
+        return "(function(){var ms=document.querySelectorAll(\"" + escapeJs(QwenSelectors.USER_MESSAGE) + "\");"
+                + "if(ms.length===0)return \"no-user-message\";"
+                + "var m=ms[ms.length-1];var bs=m.querySelectorAll(\"button\");"
+                + "for(var i=0;i<bs.length;i++){var b=bs[i];var u=b.querySelector(\"svg use\");"
+                + "if(!u)continue;"
+                + "var h=u.getAttribute(\"href\")||u.getAttribute(\"xlink:href\")||\"\";"
+                + "if(h!==\"" + escapeJs(QwenSelectors.EDIT_BUTTON_ICON) + "\")continue;"
+                + "if(b.disabled===true||b.getAttribute(\"aria-disabled\")===\"true\")return \"disabled\";"
+                + "b.click();return \"clicked-edit\";}"
+                + "return \"not-found\";})()";
+    }
+
+    private String editComposerStateExpr() {
+        return "(function(){var ms=document.querySelectorAll(\"" + escapeJs(QwenSelectors.USER_MESSAGE) + "\");"
+                + "if(ms.length===0)return \"no-user-message\";"
+                + "var m=ms[ms.length-1];"
+                + "var host=m.querySelector(\"" + escapeJs(QwenSelectors.EDIT_COMPOSER_HOST) + "\");"
+                + "if(!host)return \"closed\";"
+                + "var ta=host.querySelector(\"" + escapeJs(QwenSelectors.EDIT_TEXTAREA) + "\");"
+                + "var send=host.querySelector(\"" + escapeJs(QwenSelectors.EDIT_SEND_BUTTON) + "\");"
+                + "if(ta&&((ta.value||\"\").length>0||ta.getBoundingClientRect().height>0))return \"open\";"
+                + "if(send)return \"open\";"
+                + "return \"opening\";})()";
+    }
+
+    private String editSendClickExpr() {
+        return "(function(){var ms=document.querySelectorAll(\"" + escapeJs(QwenSelectors.USER_MESSAGE) + "\");"
+                + "if(ms.length===0)return \"no-user-message\";"
+                + "var m=ms[ms.length-1];"
+                + "var host=m.querySelector(\"" + escapeJs(QwenSelectors.EDIT_COMPOSER_HOST) + "\");"
+                + "if(!host)return \"no-composer\";"
+                + "var b=host.querySelector(\"" + escapeJs(QwenSelectors.EDIT_SEND_BUTTON) + "\");"
+                + "if(!b)return \"not-found\";"
+                + "if(b.disabled===true||b.getAttribute(\"aria-disabled\")===\"true\")return \"disabled\";"
+                + "b.click();return \"clicked-edit-send\";})()";
+    }
+
+    private String editResendStateExpr() {
+        return "(function(){var ms=document.querySelectorAll(\"" + escapeJs(QwenSelectors.USER_MESSAGE) + "\");"
+                + "var host=ms.length>0?ms[ms.length-1].querySelector(\"" + escapeJs(QwenSelectors.EDIT_COMPOSER_HOST) + "\"):null;"
+                + "var stop=document.querySelectorAll(\"" + escapeJs(QwenSelectors.STOP_BUTTON) + "\").length;"
+                + "var banner=document.querySelectorAll(\"" + escapeJs(QwenSelectors.QUOTA_BANNER) + "\").length;"
+                + "return (host?\"composer\":\"closed\")+\"|\"+stop+\"|\"+banner;})()";
+    }
+
+    private boolean waitEditComposerOpen() {
+        long deadline = System.currentTimeMillis() + EDIT_COMPOSER_CAP_MS;
+        String expr = editComposerStateExpr();
+        while (System.currentTimeMillis() < deadline) {
+            if ("open".equals(evaluate(expr))) return true;
+            sleep(EDIT_POLL_MS);
+        }
+        return false;
+    }
+
+    private boolean waitEditResendAccepted() {
+        long deadline = System.currentTimeMillis() + EDIT_RESEND_ACCEPT_CAP_MS;
+        String expr = editResendStateExpr();
+        while (System.currentTimeMillis() < deadline) {
+            String s = evaluate(expr);
+            if (s != null) {
+                String[] parts = s.split("\\|");
+                if (parts.length == 3 && "closed".equals(parts[0])) {
+                    int stop = 0;
+                    int banner = 0;
+                    try { stop = Integer.parseInt(parts[1].trim()); } catch (Exception ignored) { }
+                    try { banner = Integer.parseInt(parts[2].trim()); } catch (Exception ignored) { }
+                    if (banner == 0 || stop > 0) return true;
+                }
+            }
+            sleep(EDIT_POLL_MS);
+        }
+        return false;
     }
 
 
@@ -1339,6 +1451,54 @@ int afterInsertLen = afterInsertText.length();
         }
     }
 
+    /** R3 (step 2.3R.3): a dual card is FINISHED only when it has no loading placeholder, has answer text,
+     *  and that text length has been unchanged for DUAL_STABLE_POLLS consecutive polls. The loading
+     *  placeholder disappears when streaming starts, so text presence alone is NOT completion. */
+    static boolean cardFinished(int loading, int len, int stablePolls) {
+        return loading == 0 && len > 0 && stablePolls >= DUAL_STABLE_POLLS;
+    }
+
+    /** Package-private static seam: tracks per-card text-length stability across polls (R3). */
+    static final class DualFinishTracker {
+        private int[] lastLen = new int[0];
+        private int[] stable = new int[0];
+
+        int firstFinished(String snap) {
+            if (snap == null || snap.isEmpty() || "no-dual".equals(snap)) return -1;
+            String[] cards = snap.split(";");
+            if (cards.length != lastLen.length) {
+                lastLen = new int[cards.length];
+                stable = new int[cards.length];
+                java.util.Arrays.fill(lastLen, -1);
+            }
+            int found = -1;
+            for (int i = 0; i < cards.length; i++) {
+                String[] f = cards[i].split("\\|");
+                if (f.length < 3) { lastLen[i] = -1; stable[i] = 0; continue; }
+                int loading;
+                int len;
+                try {
+                    loading = Integer.parseInt(f[0].trim());
+                    len = Integer.parseInt(f[1].trim());
+                } catch (Exception ignored) {
+                    lastLen[i] = -1; stable[i] = 0; continue;
+                }
+                if (loading != 0) {
+                    stable[i] = 0;
+                } else if (len > 0 && len == lastLen[i]) {
+                    stable[i] = stable[i] + 1;
+                } else if (len > 0) {
+                    stable[i] = 1;
+                } else {
+                    stable[i] = 0;
+                }
+                lastLen[i] = len;
+                if (found < 0 && cardFinished(loading, len, stable[i])) found = i;
+            }
+            return found;
+        }
+    }
+
     private void handleDualVariants(long deadline) {
         String cardsExpr = "(function(){var ws=document.querySelectorAll(\"" + escapeJs(QwenSelectors.DUAL_MESSAGE) + "\");"
                 + "if(ws.length===0)return \"no-dual\";"
@@ -1355,6 +1515,8 @@ int afterInsertLen = afterInsertText.length();
                 + "if(!b)return \"no-stop\";"
                 + "if(b.disabled===true||b.getAttribute(\"aria-disabled\")===\"true\")return \"disabled\";"
                 + "b.click();return \"clicked-stop\";})()";
+        DualFinishTracker tracker = new DualFinishTracker();
+        String lastSnap = null;
         int idx = -1;
         boolean preferClicked = false;
         long lastLog = 0L;
@@ -1377,22 +1539,7 @@ int afterInsertLen = afterInsertText.length();
             }
             String[] cards = snap.split(";");
             if (!preferClicked && idx < 0) {
-                for (int i = 0; i < cards.length; i++) {
-                    String[] f = cards[i].split("\\|");
-                    if (f.length < 3) continue;
-                    int loading = -1;
-                    int len = -1;
-                    try {
-                        loading = Integer.parseInt(f[0].trim());
-                        len = Integer.parseInt(f[1].trim());
-                    } catch (Exception ignored) {
-                        continue;
-                    }
-                    if (loading == 0 && len > 0) {
-                        idx = i;
-                        break;
-                    }
-                }
+                idx = tracker.firstFinished(snap);
                 if (idx >= 0) {
                     String stopRes = evaluate(stopExpr);
                     AppLogger.info("handleDualVariants: first finished card=" + idx + " stop=" + stopRes + " snapshot=" + snap);
@@ -1416,6 +1563,11 @@ int afterInsertLen = afterInsertText.length();
                     }
                     AppLogger.info("handleDualVariants: prefer click card=" + idx + " result=" + res);
                 }
+            }
+            if (!snap.equals(lastSnap)) {
+                lastSnap = snap;
+                AppLogger.info("handleDualVariants timeline: card=" + idx + " preferClicked=" + preferClicked
+                        + " snapshot=" + snap);
             }
             long now = System.currentTimeMillis();
             if (now - lastLog >= 2000L) {

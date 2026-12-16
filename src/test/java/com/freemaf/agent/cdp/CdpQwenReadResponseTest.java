@@ -13,6 +13,7 @@ import org.mockito.ArgumentCaptor;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -353,5 +354,95 @@ class CdpQwenReadResponseTest {
         assertEquals(1, stopClicks.get(), "stop clicked once during dual collapse");
         assertEquals(1, preferClicks.get(), "prefer clicked once during dual collapse");
         assertFalse(dualMounted.get(), "dual wrapper must be collapsed");
+    }
+
+    @Test
+    void dualCardIsNotFinishedWhileTextIsStillGrowing() {
+        CdpQwen.DualFinishTracker tracker = new CdpQwen.DualFinishTracker();
+        int len = 10;
+        for (int i = 0; i < 12; i++) {
+            String snap = "2|0|1;0|" + len + "|1";
+            assertEquals(-1, tracker.firstFinished(snap), "growing text must not count as finished");
+            len += 7;
+        }
+    }
+
+    @Test
+    void dualCardIsFinishedOnlyAfterSixStablePolls() {
+        CdpQwen.DualFinishTracker tracker = new CdpQwen.DualFinishTracker();
+        String snap = "2|0|1;0|95|1";
+        for (int i = 1; i < CdpQwen.DUAL_STABLE_POLLS; i++) {
+            assertEquals(-1, tracker.firstFinished(snap), "stable poll " + i + " must not finish yet");
+        }
+        assertEquals(1, tracker.firstFinished(snap), "sixth stable poll finishes card 1");
+    }
+
+    @Test
+    void dualFinishTieBreakPicksLowestIndex() {
+        CdpQwen.DualFinishTracker tracker = new CdpQwen.DualFinishTracker();
+        String snap = "0|40|0;0|55|0";
+        for (int i = 1; i < CdpQwen.DUAL_STABLE_POLLS; i++) {
+            assertEquals(-1, tracker.firstFinished(snap));
+        }
+        assertEquals(0, tracker.firstFinished(snap), "tie must pick the lowest card index");
+    }
+
+    @Test
+    void waitForResponseDoesNotClickStopWhileAllCardsStream() throws Exception {
+        TabSession tab = mock(TabSession.class);
+        final java.util.concurrent.atomic.AtomicInteger stopClicks = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger preferClicks = new java.util.concurrent.atomic.AtomicInteger();
+        when(tab.send(eq("Runtime.evaluate"), any())).thenAnswer(inv -> {
+            Map p = inv.getArgument(1);
+            String e = String.valueOf(p.get("expression"));
+            if (e.contains("clicked-stop")) { stopClicks.incrementAndGet(); return nestedValue("clicked-stop"); }
+            if (e.contains("clicked-prefer")) { preferClicks.incrementAndGet(); return nestedValue("clicked-prefer"); }
+            if (e.contains("smrm-card")) return nestedValue("2|0|1;2|0|1");
+            if (e.contains("exceed-limit-error-card")) return nestedValue("0");
+            if (e.contains("qwen-chat-message-dual-message")) return nestedValue("1");
+            if (e.contains("button.stop-button")) return nestedValue("1");
+            if (e.contains("div.chat-response-message-right")) return nestedValue("2");
+            return nestedValue("1");
+        });
+        CdpQwen ds = dsWithTab(tab);
+        IllegalStateException ex = assertThrows(IllegalStateException.class, () -> ds.waitForResponse(1200L));
+        assertTrue(ex.getMessage().contains("dual variants did not collapse"),
+                "must time out in the dual handler: " + ex.getMessage());
+        assertEquals(0, stopClicks.get(), "stop must not be clicked while all cards stream");
+        assertEquals(0, preferClicks.get(), "prefer must not be clicked while all cards stream");
+    }
+
+    @Test
+    void quotaBannerThrowsDedicatedQuotaExceededException() throws Exception {
+        TabSession tab = mock(TabSession.class);
+        when(tab.send(eq("Runtime.evaluate"), any())).thenReturn(nestedValue("1"));
+        CdpQwen ds = dsWithTab(tab);
+        QuotaExceededException ex = assertThrows(QuotaExceededException.class, () -> ds.waitForResponse(5000L));
+        assertTrue(ex instanceof IllegalStateException, "must stay an IllegalStateException for existing callers");
+        assertTrue(ex.getMessage().contains("quota banner"), "must name quota banner: " + ex.getMessage());
+    }
+
+    @Test
+    void editResendClicksEditThenSendInsideEditComposer() throws Exception {
+        TabSession tab = mock(TabSession.class);
+        java.util.List<String> exprs = new java.util.ArrayList<>();
+        when(tab.send(eq("Runtime.evaluate"), any())).thenAnswer(inv -> {
+            Map p = inv.getArgument(1);
+            String e = String.valueOf(p.get("expression"));
+            exprs.add(e);
+            if (e.contains("qwpcicon-edit")) return nestedValue("clicked-edit");
+            if (e.contains("qwen-edit-content-textarea")) return nestedValue("open");
+            if (e.contains("qwen-chat-v2-btn-black")) return nestedValue("clicked-edit-send");
+            if (e.contains("stop-button") && e.contains("exceed-limit-error-card")) return nestedValue("closed|1|0");
+            return nestedValue("1");
+        });
+        CdpQwen ds = dsWithTab(tab);
+        ds.editResendLastUserMessage();
+        boolean editClicked = exprs.stream().anyMatch(e -> e.contains("qwpcicon-edit") && e.contains("qwen-chat-message-user"));
+        boolean sendScoped = exprs.stream().anyMatch(e -> e.contains("qwen-chat-v2-btn-black") && e.contains("qwen-edit-content"));
+        boolean noBottomSend = exprs.stream().noneMatch(e -> e.contains("button.send-button"));
+        assertTrue(editClicked, "edit button under last own user message must be clicked");
+        assertTrue(sendScoped, "send must be scoped inside the edit composer");
+        assertTrue(noBottomSend, "bottom composer send-button must never be used");
     }
 }

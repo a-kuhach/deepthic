@@ -48,6 +48,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.atMost;
 import static org.mockito.Mockito.verify;
 import org.mockito.MockedConstruction;
 
@@ -474,6 +476,46 @@ class CdpBootstrapLifecycleTest {
         Mockito.verify(exSession, never()).browserClose();
         Mockito.verify(exSession, never()).close();
         Mockito.verify(cfg, never()).setCdpExecutorTabId(anyString());
+    }
+
+    @Test
+    void portRecoveryKillsFrameworkOwnerAndReturnsWhenFree() throws Exception {
+        Path profile = ChromeProcessLauncher.resolveProfilePath();
+        ChromeProcessLauncher.PortOwner busy = ChromeProcessLauncher.PortOwner.framework(4242L, "chrome.exe");
+        ChromeProcessLauncher.PortOwner free = ChromeProcessLauncher.PortOwner.free();
+        try (var ms = mockStatic(ChromeProcessLauncher.class)) {
+            ms.when(() -> ChromeProcessLauncher.inspectPort(9301, profile)).thenReturn(busy, free);
+            ms.when(() -> ChromeProcessLauncher.killPidTree(4242L)).thenAnswer(inv -> null);
+            CdpBootstrap.ensurePortAssignable(9301, profile);
+            ms.verify(() -> ChromeProcessLauncher.killPidTree(4242L), times(1));
+        }
+    }
+
+    @Test
+    void portRecoveryThrowsNamedErrorForForeignOwnerWithoutKilling() {
+        Path profile = ChromeProcessLauncher.resolveProfilePath();
+        ChromeProcessLauncher.PortOwner foreign = ChromeProcessLauncher.PortOwner.foreign(9999L, "chrome.exe");
+        try (var ms = mockStatic(ChromeProcessLauncher.class)) {
+            ms.when(() -> ChromeProcessLauncher.inspectPort(9301, profile)).thenReturn(foreign);
+            IOException ex = assertThrows(IOException.class,
+                    () -> CdpBootstrap.ensurePortAssignable(9301, profile));
+            assertTrue(ex.getMessage().contains("9301"), "named error carries the port: " + ex.getMessage());
+            ms.verify(() -> ChromeProcessLauncher.killPidTree(anyLong()), never());
+        }
+    }
+
+    @Test
+    void portRecoveryIsBoundedWhenFrameworkOwnerSurvives() {
+        Path profile = ChromeProcessLauncher.resolveProfilePath();
+        ChromeProcessLauncher.PortOwner busy = ChromeProcessLauncher.PortOwner.framework(4242L, "chrome.exe");
+        try (var ms = mockStatic(ChromeProcessLauncher.class)) {
+            ms.when(() -> ChromeProcessLauncher.inspectPort(9301, profile)).thenReturn(busy);
+            long start = System.currentTimeMillis();
+            assertThrows(IOException.class, () -> CdpBootstrap.ensurePortAssignable(9301, profile));
+            long elapsed = System.currentTimeMillis() - start;
+            assertTrue(elapsed < 15000L, "recovery must stay bounded, elapsed=" + elapsed);
+            ms.verify(() -> ChromeProcessLauncher.killPidTree(4242L), atMost(3));
+        }
     }
 }
 

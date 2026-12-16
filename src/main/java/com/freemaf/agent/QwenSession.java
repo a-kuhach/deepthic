@@ -7,6 +7,8 @@ import com.freemaf.agent.cdp.CdpBootstrap;
 
 import com.freemaf.agent.cdp.CdpQwen;
 import com.freemaf.agent.cdp.CdpAttachException;
+import com.freemaf.agent.cdp.QuotaExceededException;
+import com.freemaf.agent.cdp.QwenSelectors;
 
 
 
@@ -366,6 +368,7 @@ public AgentResponse getValidResponse(String prompt, List<File> files) throws Ex
             int regenCount = 0;
 
             boolean firstSend = true;
+            boolean quotaFallbackUsed = false;
 
             while (true) {
 
@@ -410,6 +413,20 @@ String raw;
 
                     raw = ex.waitForResponse(AgentConstants.GENERATION_TIMEOUT_MS);
 
+                } catch (QuotaExceededException qe) {
+                    if (quotaFallbackUsed) {
+                        throw new IllegalStateException("CDP: Qwen quota banner persists after the "
+                                + QwenSelectors.MODEL_NAME_QWEN38_MAX + " fallback; " + qe.getMessage(), qe);
+                    }
+                    quotaFallbackUsed = true;
+                    AppLogger.warn("CDP quota fallback: " + qe.getMessage() + "; switching to "
+                            + QwenSelectors.MODEL_NAME_QWEN38_MAX + " and edit-resending the last user message");
+                    if (!ex.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)) {
+                        throw new IllegalStateException("CDP quota fallback: model switch to "
+                                + QwenSelectors.MODEL_NAME_QWEN38_MAX + " failed", qe);
+                    }
+                    ex.editResendLastUserMessage();
+                    continue;
                 } catch (java.util.concurrent.TimeoutException te) {
 
                     AppLogger.warn("CDP waitForResponse timeout: " + te.getMessage());

@@ -1484,8 +1484,6 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
 
                 appendSystem("Запуск CDP-инстансов, ожидайте...");
 
-                final MainFrame selfForDialog = this;
-
                 pendingCdpStart = CompletableFuture.runAsync(() -> {
 
                     try {
@@ -1537,7 +1535,7 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
                             }
                             if (addedAccount.ok()) {
                                 appendSystem("Qwen account added as next: " + addedAccount.nickname()
-                                        + " (" + addedAccount.dirName() + ")");
+                                        + " (" + addedAccount.dirName() + "); identity pending until the first production start.");
                             } else {
                                 appendSystem("Qwen account NOT added: " + addedAccount.reason());
                             }
@@ -1551,37 +1549,7 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
                             }
                         }
 
-                        try {
-
-                            cdpBootstrap.start(false, true, true);
-
-                        } catch (com.freemaf.agent.cdp.ChromeProcessLauncher.PortBusyException pbe) {
-
-                            final int[] choice = new int[1];
-
-                            try {
-
-                                SwingUtilities.invokeAndWait(() -> choice[0] = JOptionPane.showConfirmDialog(selfForDialog,
-
-                                        "Порт " + pbe.port() + " занят Chrome (PID " + pbe.pid() + ").\nПерезапустить сторонний Chrome?",
-
-                                        "Порт " + pbe.port() + " занят", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE));
-
-                            } catch (Exception ex) {
-
-                                AppLogger.warn("port busy dialog failed: " + ex.getMessage());
-
-                            }
-
-                            if (choice[0] != JOptionPane.YES_OPTION) { throw new CompletionException(pbe); }
-
-                            com.freemaf.agent.cdp.ChromeProcessLauncher.killPidTree(pbe.pid());
-
-                            try { Thread.sleep(500L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw new CompletionException(ie); }
-
-                            cdpBootstrap.start(false, true, true);
-
-                        }
+                        cdpBootstrap.start(false, true, true);
 
                         if (cdpBootstrap.isExecutorTabOpen()) {
                             AppLogger.info("startSequence: adopting existing executor tab (post-pause resume)");

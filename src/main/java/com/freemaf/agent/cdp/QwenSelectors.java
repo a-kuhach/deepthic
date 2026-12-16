@@ -89,4 +89,25 @@ public final class QwenSelectors {
 
     /** Attachment card rendered after a drag and drop upload; the visibility signal. */
     public static final String ATTACHMENT_NODE = "div.file-card-list";
+
+    /** Target model for the R4 quota auto-fallback (2.3R.5). Per-chat state; D30 no per-generation re-check. */
+    public static final String MODEL_NAME_QWEN38_MAX = "Qwen3.8-Max";
+
+    /** Own user message container; the edit button lives under the LAST one (measured 2.3R.4). */
+    public static final String USER_MESSAGE = "div.qwen-chat-message-user";
+
+    /** Edit button icon id inside the last own user message; structural, language-agnostic. */
+    public static final String EDIT_BUTTON_ICON = "#qwpcicon-edit";
+
+    /** Edit composer host, rendered inside the last own user message (measured 2.3R.4). */
+    public static final String EDIT_COMPOSER_HOST = "div.qwen-edit-content";
+
+    /** Edit composer textarea; the ant-input build hash is deliberately not used. */
+    public static final String EDIT_TEXTAREA = "div.qwen-edit-content-textarea textarea";
+
+    /** Send button INSIDE the edit composer (black variant); never the bottom send-button. */
+    public static final String EDIT_SEND_BUTTON = "button.qwen-chat-v2-btn-black";
+
+    /** Cancel button inside the edit composer (plain variant); measured reference for probe cleanup. */
+    public static final String EDIT_CANCEL_BUTTON = "button.qwen-chat-v2-btn-plain";
 }

@@ -225,4 +225,60 @@ class QwenProfilePoolTest {
         assertThrows(UnsupportedOperationException.class,
                 () -> pool.accounts().add(new QwenProfilePool.QwenAccount("X", "profile-09", 0, 0, 0L)));
     }
+
+    @Test
+    void reconcileIdentityRenamesKeyAndPreservesCountersAndPosition() {
+        QwenProfilePool pool = new QwenProfilePool(scratch);
+        pool.load();
+        pool.insertAsNext("profile-01", "profile-01");
+        pool.insertAsNext("profile-02", "profile-02");
+        pool.advance();
+        pool.setExecutorGenerations("profile-02", 9);
+        pool.setReviewerGenerations("profile-02", 4);
+        pool.setClosedAt("profile-02", 1767222222222L);
+        assertTrue(pool.reconcileIdentity("profile-02", "Thirty Two"));
+        assertEquals(List.of("profile-01", "Thirty Two"), nicknames(pool));
+        QwenProfilePool.QwenAccount a = pool.accounts().get(1);
+        assertEquals("profile-02", a.dirName());
+        assertEquals(9, a.executorGenerations());
+        assertEquals(4, a.reviewerGenerations());
+        assertEquals(1767222222222L, a.closedAtMs());
+        assertEquals(1, pool.currentIndex());
+        assertEquals("Thirty Two", pool.current().nickname());
+    }
+
+    @Test
+    void reconcileIdentityRejectsNicknameOwnedByAnotherProfile() {
+        QwenProfilePool pool = new QwenProfilePool(scratch);
+        pool.load();
+        pool.insertAsNext("Thirty", "profile-01");
+        pool.insertAsNext("profile-02", "profile-02");
+        assertFalse(pool.reconcileIdentity("profile-02", "Thirty"));
+        assertEquals(List.of("Thirty", "profile-02"), nicknames(pool));
+    }
+
+    @Test
+    void reconcileIdentityBlankOrUnknownDirIsNoOp() {
+        QwenProfilePool pool = new QwenProfilePool(scratch);
+        pool.load();
+        pool.insertAsNext("profile-01", "profile-01");
+        assertFalse(pool.reconcileIdentity("profile-01", null));
+        assertFalse(pool.reconcileIdentity("profile-01", "   "));
+        assertFalse(pool.reconcileIdentity("profile-09", "Thirty"));
+        assertFalse(pool.reconcileIdentity(null, "Thirty"));
+        assertEquals(List.of("profile-01"), nicknames(pool));
+    }
+
+    @Test
+    void reconcileIdentityIsIdempotentAndPersists() {
+        QwenProfilePool first = new QwenProfilePool(scratch);
+        first.load();
+        first.insertAsNext("profile-01", "profile-01");
+        assertTrue(first.reconcileIdentity("profile-01", "Thirty"));
+        assertTrue(first.reconcileIdentity("profile-01", "Thirty"));
+        QwenProfilePool second = new QwenProfilePool(scratch);
+        second.load();
+        assertEquals(List.of("Thirty"), nicknames(second));
+        assertEquals("profile-01", second.accounts().get(0).dirName());
+    }
 }

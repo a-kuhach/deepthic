@@ -303,4 +303,56 @@ class QwenSessionCdpModeTest {
         session.getValidResponse("task");
         org.mockito.Mockito.verify(cdpQwen).waitForResponse(com.freemaf.agent.AgentConstants.GENERATION_TIMEOUT_MS);
     }
+
+    @Test
+    void getValidResponseFallsBackOnceOnQuotaBanner() throws Exception {
+        Config config = Mockito.mock(Config.class);
+        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
+        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
+        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
+        WindowManager windowManager = Mockito.mock(WindowManager.class);
+        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
+        CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
+        when(cdpBootstrap.executor()).thenReturn(cdpQwen);
+        String valid = "[EXECUTOR]" + System.lineSeparator() + "Write-Output \"USER_MSG: ok\"";
+        when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
+                .thenThrow(new QuotaExceededException("Qwen quota banner detected: present"))
+                .thenReturn(valid);
+        when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)).thenReturn(true);
+        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
+                pixelColorService, windowManager, cdpBootstrap);
+        com.freemaf.agent.AgentResponse resp = session.getValidResponse("task");
+        org.junit.jupiter.api.Assertions.assertNotNull(resp);
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).sendMessage("task");
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX);
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).editResendLastUserMessage();
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(2)).waitForResponse(org.mockito.ArgumentMatchers.anyLong());
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.never()).clickRegenerate();
+        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
+    }
+
+    @Test
+    void getValidResponseSecondQuotaBannerPropagatesNamedError() throws Exception {
+        Config config = Mockito.mock(Config.class);
+        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
+        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
+        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
+        WindowManager windowManager = Mockito.mock(WindowManager.class);
+        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
+        CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
+        when(cdpBootstrap.executor()).thenReturn(cdpQwen);
+        when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
+                .thenThrow(new QuotaExceededException("Qwen quota banner detected: first"))
+                .thenThrow(new QuotaExceededException("Qwen quota banner detected: second"));
+        when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)).thenReturn(true);
+        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
+                pixelColorService, windowManager, cdpBootstrap);
+        IllegalStateException ex = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> session.getValidResponse("task"));
+        assertTrue(ex.getMessage().contains("fallback"), "must name the fallback failure: " + ex.getMessage());
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).editResendLastUserMessage();
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX);
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).sendMessage("task");
+        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
+    }
 }

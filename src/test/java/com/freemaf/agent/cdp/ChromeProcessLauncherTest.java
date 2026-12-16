@@ -1,11 +1,13 @@
 package com.freemaf.agent.cdp;
 
+import com.freemaf.agent.AgentConstants;
 import org.junit.jupiter.api.Test;
 import java.nio.file.Path;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ChromeProcessLauncherTest {
@@ -99,5 +101,46 @@ class ChromeProcessLauncherTest {
         assertFalse(args.contains("--no-startup-window"), "no startup-window suppression: " + args);
         assertFalse(args.stream().anyMatch(a -> a.contains("AutomationControlled")), "no automation flag: " + args);
         assertFalse(args.stream().anyMatch(a -> a.contains("--headless")), "plain launch is headful: " + args);
+    }
+
+    @Test
+    void frameworkOwnershipMatchesStoreRootProfileWithQuotedPath() {
+        Path instance = Path.of(AgentConstants.PROFILE_STORE_DIR, "profile-01").toAbsolutePath().normalize();
+        Path other = Path.of(AgentConstants.PROFILE_STORE_DIR, "profile-02").toAbsolutePath().normalize();
+        String cmd = "chrome.exe --remote-debugging-port=9301 --user-data-dir=\"" + other + "\" --no-first-run";
+        assertTrue(ChromeProcessLauncher.isFrameworkChromeCommand(cmd, instance),
+                "a leftover under the store root is framework-owned: " + cmd);
+    }
+
+    @Test
+    void frameworkOwnershipMatchesTestProfile() {
+        Path instance = Path.of(AgentConstants.PROFILE_STORE_DIR, "profile-01").toAbsolutePath().normalize();
+        Path test = ChromeProcessLauncher.resolveProfilePath();
+        String cmd = "chrome.exe --remote-debugging-port=9222 --user-data-dir=" + test;
+        assertTrue(ChromeProcessLauncher.isFrameworkChromeCommand(cmd, instance), "TEST profile is framework-owned");
+    }
+
+    @Test
+    void foreignCommandLineStaysForeign() {
+        Path instance = Path.of(AgentConstants.PROFILE_STORE_DIR, "profile-01").toAbsolutePath().normalize();
+        String cmd = "chrome.exe --user-data-dir=\"C:\\Users\\someone\\AppData\\Local\\Google\\Chrome\\User Data\"";
+        assertFalse(ChromeProcessLauncher.isFrameworkChromeCommand(cmd, instance), "user Chrome must stay foreign");
+    }
+
+    @Test
+    void nonChromeProcessIsNeverFrameworkOwned() {
+        Path instance = Path.of(AgentConstants.PROFILE_STORE_DIR, "profile-01").toAbsolutePath().normalize();
+        Path store = Path.of(AgentConstants.PROFILE_STORE_DIR, "profile-02").toAbsolutePath().normalize();
+        String cmd = "java.exe --user-data-dir=" + store;
+        assertFalse(ChromeProcessLauncher.isFrameworkChromeCommand(cmd, instance), "only chrome binaries qualify");
+    }
+
+    @Test
+    void extractUserDataDirHandlesQuotedUnquotedAndWrapped() {
+        Path p = Path.of(AgentConstants.PROFILE_STORE_DIR, "profile-01").toAbsolutePath().normalize();
+        assertEquals(p.toString(), ChromeProcessLauncher.extractUserDataDir("chrome.exe --user-data-dir=" + p));
+        assertEquals(p.toString(), ChromeProcessLauncher.extractUserDataDir("chrome.exe --user-data-dir=\"" + p + "\""));
+        assertEquals("C:\\a b", ChromeProcessLauncher.extractUserDataDir("chrome.exe \"--user-data-dir=C:\\a b\""));
+        assertNull(ChromeProcessLauncher.extractUserDataDir("chrome.exe --no-first-run"));
     }
 }

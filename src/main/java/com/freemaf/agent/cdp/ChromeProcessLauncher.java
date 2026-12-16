@@ -20,6 +20,7 @@ import com.sun.jna.platform.win32.WinNT;
 import com.sun.jna.platform.win32.Kernel32;
 import com.sun.jna.platform.win32.User32;
 import com.sun.jna.platform.win32.WinUser;
+import com.freemaf.agent.AgentConstants;
 import com.freemaf.agent.AppLogger;
 
 public final class ChromeProcessLauncher {
@@ -315,6 +316,65 @@ public final class ChromeProcessLauncher {
         } catch (Exception ignored) { }
     }
 
+    private static final int CH_QUOTE = 34;
+    private static final int CH_SQUOTE = 39;
+    private static final int CH_SPACE = 32;
+
+    /**
+     * R2 (step 2.3R.1): quote-tolerant extraction of the user-data-dir value from a Chrome command line.
+     * Handles the bare form, the quoted-value form and the whole-argument wrapped form.
+     * Returns null when the flag is absent or the value cannot be delimited.
+     */
+    static String extractUserDataDir(String commandLine) {
+        if (commandLine == null) return null;
+        String flag = "--user-data-dir=";
+        int at = commandLine.indexOf(flag);
+        if (at < 0) return null;
+        int start = at + flag.length();
+        if (start >= commandLine.length()) return null;
+        int first = commandLine.charAt(start);
+        if (first == CH_QUOTE || first == CH_SQUOTE) {
+            int qEnd = commandLine.indexOf(first, start + 1);
+            if (qEnd < 0) return null;
+            return commandLine.substring(start + 1, qEnd);
+        }
+        boolean wrapped = at > 0 && commandLine.charAt(at - 1) == CH_QUOTE;
+        int end = start;
+        while (end < commandLine.length()) {
+            int c = commandLine.charAt(end);
+            if (wrapped && c == CH_QUOTE) break;
+            if (!wrapped && c == CH_SPACE) break;
+            end++;
+        }
+        String value = commandLine.substring(start, end);
+        if (value.isEmpty()) return null;
+        return value;
+    }
+
+    /**
+     * R2 (step 2.3R.1): framework ownership by STORE ROOT, not by the exact instance profile.
+     * A chrome binary whose user-data-dir resolves under the runtime profile store, equals the TEST
+     * profile, or equals the supplied instance profile is framework-owned. A leftover from another
+     * pool profile must not be classified FOREIGN (measured in project C: PID 59116 on port 9301).
+     */
+    static boolean isFrameworkChromeCommand(String commandLine, Path instanceProfile) {
+        if (commandLine == null) return false;
+        String lower = commandLine.toLowerCase();
+        if (!lower.contains("chrome.exe") && !lower.contains("chrome-headless-shell.exe")) return false;
+        String dir = extractUserDataDir(commandLine);
+        if (dir == null || dir.isEmpty()) return false;
+        Path owner;
+        try {
+            owner = Path.of(dir).toAbsolutePath().normalize();
+        } catch (Exception e) {
+            return false;
+        }
+        if (instanceProfile != null && owner.equals(instanceProfile.toAbsolutePath().normalize())) return true;
+        Path store = Path.of(AgentConstants.PROFILE_STORE_DIR).toAbsolutePath().normalize();
+        if (owner.startsWith(store)) return true;
+        return owner.equals(resolveProfilePath());
+    }
+
     public static PortOwner inspectPort(int port) {
         return inspectPort(port, resolveProfilePath());
     }
@@ -340,7 +400,7 @@ public final class ChromeProcessLauncher {
         }
         if (pid == 0L) return PortOwner.free();
         Path profile = profileDir.toAbsolutePath().normalize();
-        boolean isOurs = cmd.toLowerCase().contains("chrome.exe") && cmd.contains("--user-data-dir=" + profile);
+        boolean isOurs = isFrameworkChromeCommand(cmd, profile);
         return isOurs ? PortOwner.framework(pid, cmd) : PortOwner.foreign(pid, cmd);
     }
 

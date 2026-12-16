@@ -183,6 +183,37 @@ public final class QwenProfilePool {
         return dir;
     }
 
+    /**
+     * R1 (step 2.3R.2): reconcile the provisional dirName key with the real Qwen nickname once the
+     * production launch confirmed the login. Renames the key in place and preserves dirName, both
+     * counters, closedAtMs and currentIndex. A blank nickname is a no-op; a nickname already owned
+     * by a DIFFERENT dirName is rejected with WARN and the provisional key stays.
+     */
+    public synchronized boolean reconcileIdentity(String dirName, String nickname) {
+        if (dirName == null || dirName.isEmpty()) return false;
+        String key = nickname == null ? "" : nickname.trim();
+        if (key.isEmpty()) return false;
+        int idx = -1;
+        for (int ii = 0; ii < accounts.size(); ii++) {
+            if (accounts.get(ii).dirName().equals(dirName)) { idx = ii; break; }
+        }
+        if (idx < 0) return false;
+        QwenAccount account = accounts.get(idx);
+        if (account.nickname().equals(key)) return true;
+        for (int ii = 0; ii < accounts.size(); ii++) {
+            if (ii != idx && accounts.get(ii).nickname().equals(key)) {
+                AppLogger.warn("QwenProfilePool.reconcileIdentity: nickname owned by another profile: " + key);
+                return false;
+            }
+        }
+        accounts.set(idx, new QwenAccount(key, account.dirName(), account.executorGenerations(),
+                account.reviewerGenerations(), account.closedAtMs()));
+        save();
+        AppLogger.info("QwenProfilePool.reconcileIdentity: " + dirName + " identity " + account.nickname()
+                + " becomes " + key);
+        return true;
+    }
+
     private int indexOf(String nickname) {
         if (nickname == null) return -1;
         for (int ii = 0; ii < accounts.size(); ii++) {

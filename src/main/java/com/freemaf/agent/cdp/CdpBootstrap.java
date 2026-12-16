@@ -25,6 +25,9 @@ public final class CdpBootstrap {
     private static final long PORT_WAIT_MS = 30_000L;
     private static final long LOGIN_WAIT_MS = 2L * 60L * 1000L;
     private static final long INPUT_WAIT_MS = 10_000L;
+    private static final long PORT_FREE_WAIT_MS = 5_000L;
+    private static final int PORT_FREE_ATTEMPTS = 3;
+    private static final long PORT_FREE_POLL_MS = 150L;
     private static final String QWEN_HOST = "qwen.ai";
     private static final String ACTIVE_PIDS_FILE = "agent/cache/active_pids.txt";
 
@@ -41,6 +44,7 @@ public final class CdpBootstrap {
     private Instance executorInstance;
     private Instance reviewerInstance;
     private QwenProfilePool poolForTest;
+    private QwenProfilePool activePool;
     private boolean startHeadless;
     private boolean startEnsureLogin;
     private volatile java.util.function.Consumer<String> statusSink = null;
@@ -145,6 +149,7 @@ public final class CdpBootstrap {
         if (productionTopology) {
             QwenProfilePool pool = poolForTest != null ? poolForTest : QwenProfilePool.production();
             pool.load();
+            activePool = pool;
             if (pool.accounts().size() < 2) {
                 throw new IOException("CdpBootstrap.start: at least two Qwen accounts are required");
             }
@@ -201,6 +206,8 @@ public final class CdpBootstrap {
         Path profile = i.profilePath;
         boolean hasStored = storedTabId != null && !storedTabId.isEmpty();
         PortOwner owner = ChromeProcessLauncher.inspectPort(i.port, profile);
+        AppLogger.info("CdpBootstrap.doStart: port=" + i.port + " owner=" + owner.kind()
+                + " pid=" + owner.pid() + " cmd=" + owner.commandLine());
         if (allowReuse && hasStored && owner.kind() == PortOwner.Kind.FRAMEWORK) {
             CdpTabInfo storedTab = findTabOnPort(i, storedTabId);
             if (storedTab != null && probeAdoptedLogin(i, storedTab)) {
@@ -219,24 +226,9 @@ public final class CdpBootstrap {
         }
         i.adoptedChromePid = 0L;
         i.chromeAdopted = false;
-        if (owner.kind() == PortOwner.Kind.FOREIGN) {
-            throw new PortBusyException(
-                    "Port " + i.port + " held by non-framework process (PID " + owner.pid() + ")",
-                    i.port, owner.pid(), owner.commandLine());
-        }
         int killed = ChromeProcessLauncher.killFrameworkChromiumProcesses(profile, 0L);
         if (killed > 0) AppLogger.info("CdpBootstrap.start: killed " + killed + " orphan framework chrome process(es)");
-        try { Thread.sleep(500L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-        owner = ChromeProcessLauncher.inspectPort(i.port, profile);
-        if (owner.kind() == PortOwner.Kind.FOREIGN) {
-            throw new PortBusyException(
-                    "Port " + i.port + " held by non-framework process (PID " + owner.pid() + ")",
-                    i.port, owner.pid(), owner.commandLine());
-        }
-        if (owner.kind() == PortOwner.Kind.FRAMEWORK) {
-            ChromeProcessLauncher.killPidTree(owner.pid());
-            try { Thread.sleep(500L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-        }
+        ensurePortAssignable(i.port, profile);
         i.chromeProcess = ChromeProcessLauncher.start(headless, i.port, profile);
         CdpHttpClient http = new CdpHttpClient(i.port);
         if (!http.waitForPort(PORT_WAIT_MS)) {
@@ -248,6 +240,51 @@ public final class CdpBootstrap {
             if (headless) ensureLoggedInOrRelogin(i);
             else ensureLoggedInHeadful(i);
         }
+    }
+
+    /**
+     * R2 (step 2.3R.1): automatic port-conflict recovery, no user dialog.
+     * A framework-owned leftover is killed by PID tree and the port is polled until it is free.
+     * A genuinely foreign process is never killed: a named IOException reaches showStartError.
+     * Bounded: at most PORT_FREE_ATTEMPTS kill attempts inside PORT_FREE_WAIT_MS.
+     */
+    static void ensurePortAssignable(int port, Path profile) throws IOException {
+        long deadline = System.currentTimeMillis() + PORT_FREE_WAIT_MS;
+        long slice = PORT_FREE_WAIT_MS / PORT_FREE_ATTEMPTS;
+        for (int attempt = 1; attempt <= PORT_FREE_ATTEMPTS; attempt++) {
+            PortOwner owner = ChromeProcessLauncher.inspectPort(port, profile);
+            AppLogger.info("CdpBootstrap.ensurePortAssignable: port=" + port + " owner=" + owner.kind()
+                    + " pid=" + owner.pid() + " attempt=" + attempt + " cmd=" + owner.commandLine());
+            if (owner.kind() == PortOwner.Kind.FREE) return;
+            if (owner.kind() == PortOwner.Kind.FOREIGN) throw foreignPort(port, owner);
+            ChromeProcessLauncher.killPidTree(owner.pid());
+            long until = System.currentTimeMillis() + slice;
+            if (until > deadline) until = deadline;
+            while (System.currentTimeMillis() < until) {
+                try {
+                    Thread.sleep(PORT_FREE_POLL_MS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Port recovery interrupted on port " + port);
+                }
+                PortOwner after = ChromeProcessLauncher.inspectPort(port, profile);
+                if (after.kind() == PortOwner.Kind.FREE) {
+                    AppLogger.info("CdpBootstrap.ensurePortAssignable: port " + port
+                            + " free after kill attempt " + attempt);
+                    return;
+                }
+                if (after.kind() == PortOwner.Kind.FOREIGN) throw foreignPort(port, after);
+            }
+        }
+        PortOwner last = ChromeProcessLauncher.inspectPort(port, profile);
+        throw new PortBusyException("Port " + port + " stayed busy after " + PORT_FREE_ATTEMPTS
+                + " framework-owned kill attempts (PID " + last.pid() + ")", port, last.pid(), last.commandLine());
+    }
+
+    private static PortBusyException foreignPort(int port, PortOwner owner) {
+        return new PortBusyException("Port " + port + " is held by a non-framework process (PID "
+                + owner.pid() + "). Close that process and press Play again.",
+                port, owner.pid(), owner.commandLine());
     }
 
     private CdpTabInfo findTabOnPort(Instance i, String id) {
@@ -474,6 +511,7 @@ public final class CdpBootstrap {
                 AppLogger.info("CdpBootstrap.openExecutor: adopting stored tab " + stored);
                 i.executor = new CdpQwen(i.session, i.loginHandler, existing);
                 ensureModelGate(i.executor, "openExecutor(adopt)");
+                reconcileInstanceIdentity(i, i.executor);
                 i.executorTabInfo = existing;
                 return i.executor;
             }
@@ -499,6 +537,7 @@ public final class CdpBootstrap {
                 AppLogger.info("CdpBootstrap.openReviewer: adopting stored tab " + stored);
                 i.reviewer = new CdpQwen(i.session, i.loginHandler, existing);
                 ensureModelGate(i.reviewer, "openReviewer(adopt)");
+                reconcileInstanceIdentity(i, i.reviewer);
                 i.reviewerTabInfo = existing;
                 return i.reviewer;
             }
@@ -519,6 +558,31 @@ public final class CdpBootstrap {
         return null;
     }
 
+    /**
+     * R1 (step 2.3R.2): add-profile inserts a provisional dirName key because the nickname is only
+     * readable after a production login. Reconcile it here, once the session is confirmed.
+     */
+    private void reconcileInstanceIdentity(Instance i, CdpQwen ds) {
+        if (!productionTopology || activePool == null || i == null || i.profilePath == null || ds == null) return;
+        String dirName = i.profilePath.getFileName().toString();
+        String nickname;
+        try {
+            nickname = ds.readNickname();
+        } catch (Exception e) {
+            AppLogger.warn("CdpBootstrap.reconcileIdentity: readNickname failed for " + dirName
+                    + ": " + e.getMessage());
+            return;
+        }
+        if (nickname == null || nickname.trim().isEmpty()) {
+            AppLogger.warn("CdpBootstrap.reconcileIdentity: blank nickname for " + dirName
+                    + "; provisional key kept");
+            return;
+        }
+        boolean applied = activePool.reconcileIdentity(dirName, nickname.trim());
+        AppLogger.info("CdpBootstrap.reconcileIdentity: dir=" + dirName + " nickname=" + nickname.trim()
+                + " applied=" + applied);
+    }
+
     private void ensureModelGate(CdpQwen ds, String context) {
         if (!ds.ensureModel(QwenSelectors.MODEL_NAME_QWEN4_MAX)) {
             throw new IllegalStateException("CdpBootstrap." + context + ": model gate failed, "
@@ -531,6 +595,7 @@ public final class CdpBootstrap {
         ds.open();
         ds.waitForInput(INPUT_WAIT_MS);
         ensureModelGate(ds, "openRole");
+        reconcileInstanceIdentity(i, ds);
         return ds;
     }
 
