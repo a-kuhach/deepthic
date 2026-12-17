@@ -1548,6 +1548,34 @@ int afterInsertLen = afterInsertText.length();
             return;
         }
         AppLogger.info("handleDualVariants: stop clicked immediately on dual detection");
+        // Wait for the regenerate button to appear after stop (dual filler render complete)
+        String regenExpr = "(function(){var ms=document.querySelectorAll(\"" + escapeJs(QwenSelectors.ASSISTANT_MESSAGE) + "\");"
+                + "for(var i=ms.length-1;i>=0;i--){var m=ms[i];"
+                + "var bs=m.querySelectorAll(\"button\");"
+                + "for(var j=0;j<bs.length;j++){var b=bs[j];"
+                + "var cls=b.className||\"\";var u=b.querySelector(\"svg use\");"
+                + "var href=u?(u.getAttribute(\"href\")||u.getAttribute(\"xlink:href\")||\"\"):\"\";"
+                + "if(cls.indexOf(\"-regenerate\")>=0||href===\"#qwpcicon-refresh\")return \"ready\";}}"
+                + "return \"waiting\";})()";
+        long regenDeadline = System.currentTimeMillis() + DUAL_COLLAPSE_WAIT_MS;
+        if (regenDeadline > deadline) { regenDeadline = deadline; }
+        boolean regenReady = false;
+        while (System.currentTimeMillis() < regenDeadline) {
+            if (EmergencyStop.isStopped() || Thread.currentThread().isInterrupted()) {
+                throw new IllegalStateException("handleDualVariants aborted by user stop or thread interrupt");
+            }
+            String rg = evaluate(regenExpr);
+            if ("ready".equals(rg)) {
+                regenReady = true;
+                AppLogger.info("handleDualVariants: regenerate button appeared (dual filler render complete)");
+                break;
+            }
+            sleep(DUAL_POLL_MS);
+        }
+        if (!regenReady) {
+            AppLogger.warn("handleDualVariants: regenerate button did not appear within " + DUAL_COLLAPSE_WAIT_MS
+                    + " ms; continuing with prefer anyway");
+        }
         String preferExpr = "(function(){var ws=document.querySelectorAll(\""
                 + escapeJs(QwenSelectors.DUAL_MESSAGE) + "\");"
                 + "if(ws.length===0)return \"no-dual\";var w=ws[ws.length-1];"

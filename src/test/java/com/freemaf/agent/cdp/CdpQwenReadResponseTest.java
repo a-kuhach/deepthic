@@ -596,7 +596,7 @@ class CdpQwenReadResponseTest {
             dualMounted.set(true);
             return null;
         }).when(spy).editResendLastUserMessage();
-        IllegalStateException ex = assertThrows(IllegalStateException.class, () -> spy.waitForResponse(1500L));
+        IllegalStateException ex = assertThrows(IllegalStateException.class, () -> spy.waitForResponse(45000L));
         assertTrue(ex.getMessage().contains("dual variants did not collapse"),
                 "bounded resends must fall back to the collapse path: " + ex.getMessage());
         assertEquals(2, editCalls.get(), "at most DUAL_RESEND_ATTEMPTS edit-resends per wait call");
