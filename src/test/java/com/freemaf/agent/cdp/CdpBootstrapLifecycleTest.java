@@ -517,5 +517,74 @@ class CdpBootstrapLifecycleTest {
             ms.verify(() -> ChromeProcessLauncher.killPidTree(4242L), atMost(3));
         }
     }
+
+    @Test
+    void relaunchExecutorRefusesCompatibilityTopology() {
+        Config cfg = Mockito.mock(Config.class);
+        CdpBootstrap boot = new CdpBootstrap(cfg, 9222);
+        IOException ex = assertThrows(IOException.class, boot::relaunchExecutorOnCurrentProfile);
+        assertTrue(ex.getMessage().contains("production topology"), ex.getMessage());
+    }
+
+    @Test
+    void relaunchExecutorRefusesWhenReviewerAccountIsNotDistinct() throws Exception {
+        CdpBootstrap boot = newRealMethodsMock();
+        Config cfg = Mockito.mock(Config.class);
+        QwenProfilePool pool = Mockito.mock(QwenProfilePool.class);
+        QwenProfilePool.QwenAccount solo = new QwenProfilePool.QwenAccount("Solo", "profile-01", 0, 0, 0L);
+        Mockito.when(pool.current()).thenReturn(solo);
+        Mockito.when(pool.nextAccount()).thenReturn(solo);
+        setField(CdpBootstrap.class, boot, "config", cfg);
+        setBooleanField(CdpBootstrap.class, boot, "productionTopology", true);
+        setField(CdpBootstrap.class, boot, "activePool", pool);
+        IOException ex = assertThrows(IOException.class, boot::relaunchExecutorOnCurrentProfile);
+        assertTrue(ex.getMessage().contains("different accounts"), ex.getMessage());
+    }
+
+    @Test
+    void relaunchExecutorStopsGracefullyBeforeLaunchOnNewProfile() throws Exception {
+        CdpBootstrap boot = newRealMethodsMock();
+        Config cfg = Mockito.mock(Config.class);
+        QwenProfilePool pool = Mockito.mock(QwenProfilePool.class);
+        QwenProfilePool.QwenAccount fresh = new QwenProfilePool.QwenAccount("Fresh", "profile-03", 0, 0, 0L);
+        QwenProfilePool.QwenAccount rev = new QwenProfilePool.QwenAccount("Rev", "profile-02", 0, 0, 0L);
+        Mockito.when(pool.current()).thenReturn(fresh);
+        Mockito.when(pool.nextAccount()).thenReturn(rev);
+        Path oldDir = Path.of("agent/cache/_/s2r10old");
+        Path newDir = Path.of("agent/cache/_/s2r10new");
+        Path revDir = Path.of("agent/cache/_/s2r10rev");
+        Mockito.when(pool.profileDir(fresh)).thenReturn(newDir);
+        Class<?> instClass = Class.forName("com.freemaf.agent.cdp.CdpBootstrap$Instance");
+        java.lang.reflect.Constructor<?> ctor = instClass.getDeclaredConstructor(int.class, boolean.class);
+        ctor.setAccessible(true);
+        Object exec = ctor.newInstance(9301, true);
+        Object revInst = ctor.newInstance(9302, false);
+        setField(instClass, exec, "profilePath", oldDir);
+        setBooleanField(instClass, exec, "chromeAdopted", true);
+        setLongField(instClass, exec, "adoptedChromePid", 4242L);
+        setField(instClass, revInst, "profilePath", revDir);
+        setField(CdpBootstrap.class, boot, "config", cfg);
+        setBooleanField(CdpBootstrap.class, boot, "productionTopology", true);
+        setField(CdpBootstrap.class, boot, "activePool", pool);
+        setField(CdpBootstrap.class, boot, "executorInstance", exec);
+        setField(CdpBootstrap.class, boot, "reviewerInstance", revInst);
+        Mockito.doNothing().when(boot).stopExecutorForRelaunch();
+        Mockito.doNothing().when(boot).launchExecutorInstance();
+        boot.relaunchExecutorOnCurrentProfile();
+        InOrder order = inOrder(boot);
+        order.verify(boot).stopExecutorForRelaunch();
+        order.verify(boot).launchExecutorInstance();
+        Field pp = instClass.getDeclaredField("profilePath");
+        pp.setAccessible(true);
+        assertEquals(newDir, pp.get(exec));
+        assertEquals(revDir, pp.get(revInst));
+        Field adopted = instClass.getDeclaredField("chromeAdopted");
+        adopted.setAccessible(true);
+        assertFalse(adopted.getBoolean(exec));
+        Field pid = instClass.getDeclaredField("adoptedChromePid");
+        pid.setAccessible(true);
+        assertEquals(0L, pid.getLong(exec));
+        verify(cfg, times(1)).setCdpExecutorTabId("");
+    }
 }
 

@@ -4,6 +4,7 @@ package com.freemaf.agent;
 
 
 import com.freemaf.agent.winapi.WinApiService;
+import com.freemaf.agent.cdp.BothModelsExhaustedException;
 import com.sun.jna.Pointer;
 
 import javax.swing.SwingUtilities;
@@ -65,6 +66,8 @@ public final class AutomationLoop implements Runnable {
     private volatile boolean awaitingMigrationConfirm = false;
     private volatile boolean warningInjected = false;
     private volatile boolean warningPrependPending = false;
+    private volatile Prompt lastUnservedPrompt = null;
+    private volatile boolean awaitingNewProfile = false;
     private volatile String pendingPauseOutput = null;
     private volatile boolean terminating = false;
     private volatile java.util.function.Supplier<AutomationLoop> currentLoopSupplier = null;
@@ -348,6 +351,35 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
     }
 
+    public boolean isAwaitingNewProfile() {
+        return awaitingNewProfile;
+    }
+
+    /**
+     * Step 2.3R10.2: reset ALL migration state BEFORE the first prompt on a NEW executor profile,
+     * so the frozen 100-message warning cannot leak into the new session. The last unserved prompt
+     * is re-queued exactly once; the reviewer routing is untouched.
+     */
+    public void resetMigrationStateForNewProfile() {
+        config.setExecutorMessageCount(0L);
+        warningInjected = false;
+        awaitingMigrationConfirm = false;
+        warningPrependPending = false;
+        executorContextRequired = true;
+        qwenSession.setAwaitingMigrationConfirm(false);
+        awaitingNewProfile = false;
+        Prompt unserved = lastUnservedPrompt;
+        lastUnservedPrompt = null;
+        if (unserved != null) {
+            promptQueue.add(unserved);
+        }
+        paused = false;
+        statusMarker.setState(StatusMarker.State.WORKING);
+        synchronized (pauseMonitor) { pauseMonitor.notifyAll(); }
+        AppLogger.info("AutomationLoop: migration state reset for the new profile; requeued="
+                + (unserved != null));
+    }
+
     public void resumeAfterUserInput() {
         if (!paused) return;
         paused = false;
@@ -527,18 +559,30 @@ config.setExecutorMessageCount(0L);
 
 
 
-    String injectMigrationWarningIfNeeded(String prompt) {
-        warningPrependPending = false;
-        if (activeReviewerRole != null) return prompt;
-        if (awaitingMigrationConfirm) return prompt;
-        if (config.getExecutorMessageCount() < 100
-                && !Boolean.getBoolean("freemaf.migrationWarn.injectOnRetry")) return prompt;
-        if (warningInjected) return prompt;
-        String warn = "Счётчик сообщений Executor достиг 100. Пора начинать миграцию в новую сессию: подготовь WIP.md, отправь PS-скрипт с одной строкой: Write-Output \"AGENT_SESSION_MIGRATE_START: <текст>\", затем дождись лога и отправь ТОЛЬКО строку маркера: AGENT_SESSION_MIGRATE_CONFIRM: <текст> без скрипта и без обёртки.";
-        warningPrependPending = true;
-        debug("injected migration warning (counter=" + config.getExecutorMessageCount() + ")");
-        return warn + System.lineSeparator() + System.lineSeparator() + prompt;
-    }
+    String injectMigrationWarningIfNeeded(String prompt) {
+
+        warningPrependPending = false;
+
+        if (activeReviewerRole != null) return prompt;
+
+        if (awaitingMigrationConfirm) return prompt;
+
+        if (config.getExecutorMessageCount() < 100
+
+                && !Boolean.getBoolean("freemaf.migrationWarn.injectOnRetry")) return prompt;
+
+        if (warningInjected) return prompt;
+
+        String warn = "Счётчик сообщений Executor достиг 100. Пора начинать миграцию в новую сессию: подготовь WIP.md, отправь PS-скрипт с одной строкой: Write-Output \"AGENT_SESSION_MIGRATE_START: <текст>\", затем дождись лога и отправь ТОЛЬКО строку маркера: AGENT_SESSION_MIGRATE_CONFIRM: <текст> без скрипта и без обёртки.";
+
+        warningPrependPending = true;
+
+        debug("injected migration warning (counter=" + config.getExecutorMessageCount() + ")");
+
+        return warn + System.lineSeparator() + System.lineSeparator() + prompt;
+
+    }
+
 
 
 
@@ -568,21 +612,36 @@ config.setExecutorMessageCount(0L);
 
 
 
-    /**
-     * AUD-54: called by run() only after successful getValidResponse().
-     * Sets the idempotency flag ONLY if the current turn actually prepended
-     * the migration warning (warningPrependPending was true).
-     * success=false is a no-op (used in fixtures and for defensive future
-     * call sites). A throw from getValidResponse skips this call entirely,
-     * leaving warningInjected unset so the next iteration re-prepends.
-     */
-    void applyMigrationWarningDelivery(boolean success) {
-        if (success && warningPrependPending) {
-            warningInjected = true;
-        }
-    }
-
-    boolean isAwaitingMigrationConfirm() { return awaitingMigrationConfirm; }
+    /**
+
+     * AUD-54: called by run() only after successful getValidResponse().
+
+     * Sets the idempotency flag ONLY if the current turn actually prepended
+
+     * the migration warning (warningPrependPending was true).
+
+     * success=false is a no-op (used in fixtures and for defensive future
+
+     * call sites). A throw from getValidResponse skips this call entirely,
+
+     * leaving warningInjected unset so the next iteration re-prepends.
+
+     */
+
+    void applyMigrationWarningDelivery(boolean success) {
+
+        if (success && warningPrependPending) {
+
+            warningInjected = true;
+
+        }
+
+    }
+
+
+
+    boolean isAwaitingMigrationConfirm() { return awaitingMigrationConfirm; }
+
 
 
 
@@ -784,6 +843,24 @@ config.setExecutorMessageCount(0L);
 
     }
 
+    /**
+     * Terminal both-models-exhausted handling (step 2.3R10.1), extracted as a package-private
+     * seam so the pause contract is unit-testable without driving the whole run loop. Sets
+     * PAUSED, names the exhausted account and the one-profile login route, re-queues nothing.
+     */
+    void handleBothModelsExhausted(BothModelsExhaustedException bme) {
+        awaitingNewProfile = true;
+        AppLogger.warn("CDP both models exhausted: " + bme.getMessage());
+        paused = true;
+        statusMarker.setState(StatusMarker.State.PAUSED);
+        String nick = bme.nickname();
+        String who = nick.isEmpty() ? "current account" : "account " + nick;
+        chatConsole.appendSystem("All Qwen models exhausted on " + who + ": " + bme.getMessage());
+        chatConsole.appendSystem("Add one new Qwen account (one-profile login) to continue; "
+                + "no further messages are sent until then.");
+    }
+
+
 
 
     @Override
@@ -837,6 +914,7 @@ config.setExecutorMessageCount(0L);
 
 
             String prompt = incoming.text();
+            lastUnservedPrompt = incoming;
 
             List<File> incomingFiles = incoming.files();
 
@@ -955,6 +1033,7 @@ config.setExecutorMessageCount(0L);
                 qwenSession.setUseReviewer(activeReviewerRole != null);
                 AgentResponse response = qwenSession.getValidResponse(prompt, incomingFiles);
                 applyMigrationWarningDelivery(true);
+                lastUnservedPrompt = null;
 
                 String responseRole = response.role();
 
@@ -1646,6 +1725,9 @@ config.setExecutorMessageCount(0L);
 
 
 
+                } catch (BothModelsExhaustedException bme) {
+                    handleBothModelsExhausted(bme);
+                    continue;
             } catch (IllegalStateException e) {
                 if (terminating) {
                     AppLogger.info("AutomationLoop: terminating, ignoring IllegalStateException: " + e.getMessage());

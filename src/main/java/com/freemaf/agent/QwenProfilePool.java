@@ -214,6 +214,25 @@ public final class QwenProfilePool {
         return true;
     }
 
+    /**
+     * Step 2.3R10.2: promote the account identified by dirName to the executor CURRENT position.
+     * Used by the one-new-profile recovery after AddProfileFlow inserts the fresh account as next.
+     * The reviewer keeps its own account: nextAccount() still resolves to a different entry.
+     */
+    public synchronized boolean makeCurrent(String dirName) {
+        if (dirName == null || dirName.isEmpty()) return false;
+        for (int ii = 0; ii < accounts.size(); ii++) {
+            if (accounts.get(ii).dirName().equals(dirName)) {
+                currentIndex = ii;
+                save();
+                AppLogger.info("QwenProfilePool.makeCurrent: " + dirName + " is now the executor current account");
+                return true;
+            }
+        }
+        AppLogger.warn("QwenProfilePool.makeCurrent: unknown dirName " + dirName);
+        return false;
+    }
+
     private int indexOf(String nickname) {
         if (nickname == null) return -1;
         for (int ii = 0; ii < accounts.size(); ii++) {

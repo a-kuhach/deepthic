@@ -158,6 +158,7 @@ public final class MainFrame extends JFrame implements WindowRecoveryHandler {
     private static final long START_DEBUG_DELAY_MS = Long.getLong("freemaf.start.delayMs", 0L);
     private volatile CompletableFuture<Void> pendingCdpStart;
     private volatile AutomationLoop currentLoop;
+    private volatile boolean recoveryRunning = false;
     private volatile Thread cdpLoopThread;
 
     private final com.freemaf.agent.cdp.CdpBootstrap cdpBootstrap;
@@ -1142,6 +1143,11 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
             return;
         }
 
+        if (currentLoop != null && currentLoop.isAwaitingNewProfile()) {
+            offerOneProfileRecovery();
+            return;
+        }
+
         if (currentLoop != null && currentLoop.isPaused()) {
 
             appendSystem("Resuming session...");
@@ -1175,6 +1181,70 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
     }
 
 
+
+    /**
+     * Step 2.3R10.2: from the terminal PAUSED state offer ONE add-profile login, reusing the
+     * start-gate flow for a single account. On success the new account becomes the executor
+     * current account, the executor instance relaunches on it and all migration state is reset.
+     */
+    private void offerOneProfileRecovery() {
+        if (recoveryRunning) { appendSystem("Account recovery already running."); return; }
+        recoveryRunning = true;
+        setStatus(StatusMarker.State.PLANNING);
+        CompletableFuture.runAsync(() -> {
+            boolean recovered = false;
+            try {
+                if (cdpBootstrap == null) { appendSystem("Account recovery needs CDP mode."); return; }
+                if (!showConfirmDialog(
+                        "All Qwen models are exhausted on the executor account. Log in to ONE new account now?",
+                        "New Qwen account required")) {
+                    appendSystem("Account recovery declined; the run stays paused.");
+                    return;
+                }
+                QwenProfilePool pool = QwenProfilePool.production();
+                pool.load();
+                com.freemaf.agent.cdp.AddProfileFlow flow = new com.freemaf.agent.cdp.AddProfileFlow();
+                com.freemaf.agent.cdp.AddProfileFlow.Result launched = flow.run(pool);
+                com.freemaf.agent.cdp.AddProfileFlow.Result added;
+                if (com.freemaf.agent.cdp.AddProfileFlow.REASON_WAITING_OK.equals(launched.reason())) {
+                    appendSystem("Chrome opened for manual Qwen login on " + launched.dirName()
+                            + "; press OK in the dialog after the login completes.");
+                    int outcome = showQwenLoginOkDialog();
+                    if (outcome == 0) {
+                        added = flow.finishAfterUserOk(pool);
+                    } else {
+                        flow.cancelPending();
+                        String why = "user-declined-login";
+                        if (outcome == 2) why = com.freemaf.agent.cdp.AddProfileFlow.REASON_LOGIN;
+                        added = new com.freemaf.agent.cdp.AddProfileFlow.Result(false, "", launched.dirName(), why);
+                    }
+                } else {
+                    added = launched;
+                }
+                if (!added.ok()) {
+                    appendSystem("New Qwen account NOT added: " + added.reason());
+                    return;
+                }
+                pool.load();
+                if (!pool.makeCurrent(added.dirName())) {
+                    appendSystem("New Qwen account could not become the executor current account.");
+                    return;
+                }
+                appendSystem("New Qwen account is now the executor account: " + added.dirName());
+                cdpBootstrap.relaunchExecutorOnCurrentProfile();
+                cdpBootstrap.ensureExecutorTabFresh();
+                AutomationLoop loop = currentLoop;
+                if (loop != null) { loop.resetMigrationStateForNewProfile(); }
+                recovered = true;
+                appendSystem("Executor relaunched on the new profile; migration state reset.");
+            } catch (Exception ex) {
+                appendSystem("Account recovery failed: " + ex.getMessage());
+            } finally {
+                recoveryRunning = false;
+                if (!recovered) setStatus(StatusMarker.State.PAUSED);
+            }
+        });
+    }
 
     private void updateStartButton() {
 

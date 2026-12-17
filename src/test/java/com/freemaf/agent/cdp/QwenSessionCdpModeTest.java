@@ -463,4 +463,80 @@ class QwenSessionCdpModeTest {
                 com.freemaf.agent.AgentConstants.ADD_PROFILE_LOGIN_WAIT_MS,
                 "2.3R6 keep-list: the manual add-profile login wait stays five minutes");
     }
+
+    @Test
+    void getValidResponseThrowsBothModelsExhaustedWhenBannerPersistsAfterFallback() throws Exception {
+        Config config = Mockito.mock(Config.class);
+        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
+        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
+        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
+        WindowManager windowManager = Mockito.mock(WindowManager.class);
+        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
+        CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
+        when(cdpBootstrap.executor()).thenReturn(cdpQwen);
+        when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
+                .thenThrow(new QuotaExceededException("Qwen quota banner detected: first"))
+                .thenThrow(new QuotaExceededException("Qwen quota banner detected: second"));
+        when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)).thenReturn(true);
+        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
+                pixelColorService, windowManager, cdpBootstrap);
+        com.freemaf.agent.cdp.BothModelsExhaustedException ex = org.junit.jupiter.api.Assertions.assertThrows(
+                com.freemaf.agent.cdp.BothModelsExhaustedException.class,
+                () -> session.getValidResponse("task"));
+        assertTrue(ex.getMessage().contains("fallback"), "must name the fallback failure: " + ex.getMessage());
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).editResendLastUserMessage();
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX);
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).sendMessage("task");
+        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
+    }
+
+    @Test
+    void getValidResponseThrowsBothModelsExhaustedWhenModelSwitchFails() throws Exception {
+        Config config = Mockito.mock(Config.class);
+        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
+        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
+        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
+        WindowManager windowManager = Mockito.mock(WindowManager.class);
+        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
+        CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
+        when(cdpBootstrap.executor()).thenReturn(cdpQwen);
+        when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
+                .thenThrow(new QuotaExceededException("Qwen quota banner detected"));
+        when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)).thenReturn(false);
+        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
+                pixelColorService, windowManager, cdpBootstrap);
+        com.freemaf.agent.cdp.BothModelsExhaustedException ex = org.junit.jupiter.api.Assertions.assertThrows(
+                com.freemaf.agent.cdp.BothModelsExhaustedException.class,
+                () -> session.getValidResponse("task"));
+        assertTrue(ex.getMessage().contains("model switch"), "must name the model switch failure: " + ex.getMessage());
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX);
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.never()).editResendLastUserMessage();
+        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
+    }
+
+    @Test
+    void getValidResponseThrowsBothModelsExhaustedWhenAlreadyOnFallbackModel() throws Exception {
+        Config config = Mockito.mock(Config.class);
+        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
+        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
+        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
+        WindowManager windowManager = Mockito.mock(WindowManager.class);
+        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
+        CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
+        when(cdpBootstrap.executor()).thenReturn(cdpQwen);
+        when(cdpBootstrap.accountNickname(org.mockito.ArgumentMatchers.anyBoolean())).thenReturn("Thirty");
+        when(cdpQwen.readCurrentModel()).thenReturn(QwenSelectors.MODEL_NAME_QWEN38_MAX);
+        when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
+                .thenThrow(new QuotaExceededException("Qwen quota banner detected"));
+        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
+                pixelColorService, windowManager, cdpBootstrap);
+        com.freemaf.agent.cdp.BothModelsExhaustedException ex = org.junit.jupiter.api.Assertions.assertThrows(
+                com.freemaf.agent.cdp.BothModelsExhaustedException.class,
+                () -> session.getValidResponse("task"));
+        org.junit.jupiter.api.Assertions.assertEquals("Thirty", ex.nickname());
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.never()).editResendLastUserMessage();
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.never())
+                .ensureModel(org.mockito.ArgumentMatchers.anyString());
+        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
+    }
 }

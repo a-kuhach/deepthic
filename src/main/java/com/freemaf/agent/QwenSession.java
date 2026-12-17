@@ -8,6 +8,7 @@ import com.freemaf.agent.cdp.CdpBootstrap;
 import com.freemaf.agent.cdp.CdpQwen;
 import com.freemaf.agent.cdp.CdpAttachException;
 import com.freemaf.agent.cdp.QuotaExceededException;
+import com.freemaf.agent.cdp.BothModelsExhaustedException;
 import com.freemaf.agent.cdp.QwenSelectors;
 
 
@@ -370,6 +371,7 @@ public AgentResponse getValidResponse(String prompt, List<File> files) throws Ex
             boolean firstSend = true;
             boolean quotaFallbackUsed = false;
             boolean extensionUsed = false;
+            String accountNickname = cdpBootstrap.accountNickname(useReviewer);
 
             while (true) {
 
@@ -417,16 +419,23 @@ String raw;
                     raw = ex.waitForResponse(AgentConstants.GENERATION_TIMEOUT_MS);
 
                 } catch (QuotaExceededException qe) {
+                    String __model = "";
+                    try { __model = ex.readCurrentModel(); } catch (Exception ignored) { }
+                    if (QwenSelectors.MODEL_NAME_QWEN38_MAX.equals(__model)) {
+                        throw new BothModelsExhaustedException("CDP: quota banner while already on "
+                                + QwenSelectors.MODEL_NAME_QWEN38_MAX + "; account exhausted on both models",
+                                accountNickname, qe);
+                    }
                     if (quotaFallbackUsed) {
-                        throw new IllegalStateException("CDP: Qwen quota banner persists after the "
-                                + QwenSelectors.MODEL_NAME_QWEN38_MAX + " fallback; " + qe.getMessage(), qe);
+                        throw new BothModelsExhaustedException("CDP: Qwen quota banner persists after the "
+                                + QwenSelectors.MODEL_NAME_QWEN38_MAX + " fallback; " + qe.getMessage(), accountNickname, qe);
                     }
                     quotaFallbackUsed = true;
                     AppLogger.warn("CDP quota fallback: " + qe.getMessage() + "; switching to "
                             + QwenSelectors.MODEL_NAME_QWEN38_MAX + " and edit-resending the last user message");
                     if (!ex.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)) {
-                        throw new IllegalStateException("CDP quota fallback: model switch to "
-                                + QwenSelectors.MODEL_NAME_QWEN38_MAX + " failed", qe);
+                        throw new BothModelsExhaustedException("CDP quota fallback: model switch to "
+                                + QwenSelectors.MODEL_NAME_QWEN38_MAX + " failed", accountNickname, qe);
                     }
                     ex.editResendLastUserMessage();
                     continue;
@@ -438,16 +447,23 @@ String raw;
                         try {
                             raw = ex.waitForResponse(AgentConstants.GENERATION_TIMEOUT_MS);
                         } catch (QuotaExceededException qe2) {
+                            String __model = "";
+                            try { __model = ex.readCurrentModel(); } catch (Exception ignored) { }
+                            if (QwenSelectors.MODEL_NAME_QWEN38_MAX.equals(__model)) {
+                                throw new BothModelsExhaustedException("CDP: quota banner while already on "
+                                        + QwenSelectors.MODEL_NAME_QWEN38_MAX + "; account exhausted on both models",
+                                        accountNickname, qe2);
+                            }
                             if (quotaFallbackUsed) {
-                                throw new IllegalStateException("CDP: Qwen quota banner persists after the "
-                                        + QwenSelectors.MODEL_NAME_QWEN38_MAX + " fallback; " + qe2.getMessage(), qe2);
+                        throw new BothModelsExhaustedException("CDP: Qwen quota banner persists after the "
+                                        + QwenSelectors.MODEL_NAME_QWEN38_MAX + " fallback; " + qe2.getMessage(), accountNickname, qe2);
                             }
                             quotaFallbackUsed = true;
                             AppLogger.warn("CDP quota fallback (extension): " + qe2.getMessage() + "; switching to "
                                     + QwenSelectors.MODEL_NAME_QWEN38_MAX + " and edit-resending the last user message");
                             if (!ex.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)) {
-                                throw new IllegalStateException("CDP quota fallback: model switch to "
-                                        + QwenSelectors.MODEL_NAME_QWEN38_MAX + " failed", qe2);
+                        throw new BothModelsExhaustedException("CDP quota fallback: model switch to "
+                                        + QwenSelectors.MODEL_NAME_QWEN38_MAX + " failed", accountNickname, qe2);
                             }
                             ex.editResendLastUserMessage();
                             continue;

@@ -281,4 +281,53 @@ class QwenProfilePoolTest {
         assertEquals(List.of("Thirty"), nicknames(second));
         assertEquals("profile-01", second.accounts().get(0).dirName());
     }
+
+    @Test
+    void makeCurrentPromotesTheNewAccountAndPersists() {
+        QwenProfilePool pool = new QwenProfilePool(scratch);
+        pool.load();
+        assertTrue(pool.insertAsNext("Alpha", "profile-01"));
+        assertTrue(pool.insertAsNext("Beta", "profile-02"));
+        assertTrue(pool.insertAsNext("Gamma", "profile-03"));
+        assertEquals("Alpha", pool.current().nickname());
+        assertTrue(pool.makeCurrent("profile-03"));
+        assertEquals("Gamma", pool.current().nickname());
+        assertEquals("Beta", pool.nextAccount().nickname());
+        QwenProfilePool reloaded = new QwenProfilePool(scratch);
+        reloaded.load();
+        assertEquals("Gamma", reloaded.current().nickname());
+        assertEquals("Beta", reloaded.nextAccount().nickname());
+    }
+
+    @Test
+    void makeCurrentRejectsBlankOrUnknownDir() {
+        QwenProfilePool pool = new QwenProfilePool(scratch);
+        pool.load();
+        assertTrue(pool.insertAsNext("Alpha", "profile-01"));
+        assertTrue(pool.insertAsNext("Beta", "profile-02"));
+        int before = pool.currentIndex();
+        assertFalse(pool.makeCurrent(null));
+        assertFalse(pool.makeCurrent(""));
+        assertFalse(pool.makeCurrent("profile-99"));
+        assertEquals(before, pool.currentIndex());
+    }
+
+    @Test
+    void makeCurrentKeepsTheReviewerAccountDistinct() {
+        for (int size = 2; size <= 5; size++) {
+            QwenProfilePool pool = new QwenProfilePool(scratch.resolve("size" + size));
+            pool.load();
+            for (int ii = 0; ii < size; ii++) {
+                assertTrue(pool.insertAsNext("Acc" + ii, String.format("profile-%02d", ii + 1)));
+            }
+            String freshDir = String.format("profile-%02d", size + 1);
+            assertTrue(pool.insertAsNext("Fresh", freshDir));
+            assertTrue(pool.makeCurrent(freshDir));
+            QwenProfilePool.QwenAccount exec = pool.current();
+            QwenProfilePool.QwenAccount rev = pool.nextAccount();
+            assertEquals("Fresh", exec.nickname());
+            assertNotEquals(exec.nickname(), rev.nickname());
+            assertNotEquals(exec.dirName(), rev.dirName());
+        }
+    }
 }

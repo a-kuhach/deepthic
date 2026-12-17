@@ -736,6 +736,52 @@ public final class CdpBootstrap {
         }
     }
 
+    /**
+     * Step 2.3R10.2: graceful executor stop seam for the one-new-profile recovery. Closes the
+     * executor tab, then the Browser.close-first Chrome shutdown, then the per-port lock.
+     */
+    void stopExecutorForRelaunch() {
+        Instance i = executorInstance;
+        if (i == null) return;
+        closeExecutor();
+        stopChromeAndSession(i);
+        releaseLock(i);
+    }
+
+    /**
+     * Step 2.3R10.2: relaunch the EXECUTOR instance on the pool CURRENT profile after a
+     * one-new-profile recovery. The reviewer instance and its account are never touched (D56).
+     */
+    public synchronized void relaunchExecutorOnCurrentProfile() throws IOException {
+        if (!productionTopology) {
+            throw new IOException("CdpBootstrap.relaunchExecutor: production topology required");
+        }
+        if (activePool == null) {
+            throw new IOException("CdpBootstrap.relaunchExecutor: no active pool");
+        }
+        activePool.load();
+        QwenProfilePool.QwenAccount execAcc = activePool.current();
+        QwenProfilePool.QwenAccount revAcc = activePool.nextAccount();
+        if (execAcc == null || revAcc == null) {
+            throw new IOException("CdpBootstrap.relaunchExecutor: pool current/next account is missing");
+        }
+        if (execAcc.nickname().equals(revAcc.nickname()) || execAcc.dirName().equals(revAcc.dirName())) {
+            throw new IOException("CdpBootstrap.relaunchExecutor: executor and reviewer need different accounts");
+        }
+        Instance i = executorInstance;
+        if (i == null || i.profilePath == null) {
+            throw new IOException("CdpBootstrap.relaunchExecutor: executor instance is not prepared");
+        }
+        AppLogger.info("CdpBootstrap.relaunchExecutor: port=" + i.port + " oldProfile="
+                + i.profilePath.getFileName() + " newProfile=" + execAcc.dirName());
+        stopExecutorForRelaunch();
+        i.profilePath = activePool.profileDir(execAcc);
+        i.chromeAdopted = false;
+        i.adoptedChromePid = 0L;
+        config.setCdpExecutorTabId("");
+        launchExecutorInstance();
+    }
+
     public CdpQwen executor() {
         Instance i = exec();
         return i == null ? null : i.executor;
@@ -840,5 +886,21 @@ public final class CdpBootstrap {
                         .redirectErrorStream(true).start().waitFor(5, TimeUnit.SECONDS); } catch (Exception ignored) { }
             }
         } catch (Exception ignored) { }
+    }
+
+    /**
+     * Read-only pool identity seam for the terminal quota-exhaustion message (step 2.3R10.1).
+     * Returns the pool nickname bound to the requested instance, or an empty string when the
+     * pool is absent (single-instance compatibility constructor) or holds no account.
+     */
+    public String accountNickname(boolean reviewer) {
+        if (activePool == null || activePool.isEmpty()) {
+            return "";
+        }
+        QwenProfilePool.QwenAccount acc = reviewer ? activePool.nextAccount() : activePool.current();
+        if (acc == null || acc.nickname() == null) {
+            return "";
+        }
+        return acc.nickname();
     }
 }
