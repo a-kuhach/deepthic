@@ -370,7 +370,7 @@ class CdpQwenReadResponseTest {
     @Test
     void dualCardIsFinishedOnlyAfterSixStablePolls() {
         CdpQwen.DualFinishTracker tracker = new CdpQwen.DualFinishTracker();
-        String snap = "2|0|1;0|95|1";
+        String snap = "2|0|1;0|95|0";
         for (int i = 1; i < CdpQwen.DUAL_STABLE_POLLS; i++) {
             assertEquals(-1, tracker.firstFinished(snap), "stable poll " + i + " must not finish yet");
         }
@@ -444,5 +444,26 @@ class CdpQwenReadResponseTest {
         assertTrue(editClicked, "edit button under last own user message must be clicked");
         assertTrue(sendScoped, "send must be scoped inside the edit composer");
         assertTrue(noBottomSend, "bottom composer send-button must never be used");
+    }
+
+    @Test
+    void dualCardWithDisabledPreferIsNeverFinished() {
+        CdpQwen.DualFinishTracker tracker = new CdpQwen.DualFinishTracker();
+        for (int i = 0; i < 20; i++) {
+            assertEquals(-1, tracker.firstFinished("0|95|1"),
+                    "loading 0 plus stable text with a disabled prefer is the thinking phase");
+        }
+    }
+
+    @Test
+    void dualStabilityRestartsWhenPreferBecomesEnabled() {
+        CdpQwen.DualFinishTracker tracker = new CdpQwen.DualFinishTracker();
+        for (int i = 0; i < 10; i++) {
+            assertEquals(-1, tracker.firstFinished("0|95|1"), "disabled prefer must never finish");
+        }
+        for (int i = 1; i < CdpQwen.DUAL_STABLE_POLLS; i++) {
+            assertEquals(-1, tracker.firstFinished("0|95|0"), "eligible poll " + i + " must not finish yet");
+        }
+        assertEquals(0, tracker.firstFinished("0|95|0"), "sixth eligible poll finishes the card");
     }
 }

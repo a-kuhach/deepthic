@@ -1456,14 +1456,23 @@ int afterInsertLen = afterInsertText.length();
         }
     }
 
-    /** R3 (step 2.3R.3): a dual card is FINISHED only when it has no loading placeholder, has answer text,
-     *  and that text length has been unchanged for DUAL_STABLE_POLLS consecutive polls. The loading
-     *  placeholder disappears when streaming starts, so text presence alone is NOT completion. */
-    static boolean cardFinished(int loading, int len, int stablePolls) {
-        return loading == 0 && len > 0 && stablePolls >= DUAL_STABLE_POLLS;
+    /**
+     * A dual card is FINISHED only when the site itself treats it as complete: its loading placeholder
+     * count is 0, its prefer button is ENABLED, its answer text is non-empty AND that length has been
+     * unchanged for DUAL_STABLE_POLLS consecutive polls. The prefer-enabled requirement is measured:
+     * in the project C run of 2026-12-17 06:11 both cards reported loading 0 and stable text while BOTH
+     * prefer buttons were still disabled, and the site telemetry reported answer_chars=0 with
+     * end_reason=stop, i.e. the measured text was the reasoning stream and not an answer. Text
+     * stability alone therefore cannot distinguish thinking from a finished answer.
+     */
+    record DualCard(int loading, int len, int preferDisabled) {
     }
 
-    /** Package-private static seam: tracks per-card text-length stability across polls (R3). */
+    static boolean cardFinished(DualCard card, int stablePolls) {
+        return card.loading() == 0 && card.preferDisabled() == 0 && card.len() > 0
+                && stablePolls >= DUAL_STABLE_POLLS;
+    }
+
     static final class DualFinishTracker {
         private int[] lastLen = new int[0];
         private int[] stable = new int[0];
@@ -1482,13 +1491,15 @@ int afterInsertLen = afterInsertText.length();
                 if (f.length < 3) { lastLen[i] = -1; stable[i] = 0; continue; }
                 int loading;
                 int len;
+                int dis;
                 try {
                     loading = Integer.parseInt(f[0].trim());
                     len = Integer.parseInt(f[1].trim());
+                    dis = Integer.parseInt(f[2].trim());
                 } catch (Exception ignored) {
                     lastLen[i] = -1; stable[i] = 0; continue;
                 }
-                if (loading != 0) {
+                if (loading != 0 || dis != 0) {
                     stable[i] = 0;
                 } else if (len > 0 && len == lastLen[i]) {
                     stable[i] = stable[i] + 1;
@@ -1498,7 +1509,7 @@ int afterInsertLen = afterInsertText.length();
                     stable[i] = 0;
                 }
                 lastLen[i] = len;
-                if (found < 0 && cardFinished(loading, len, stable[i])) found = i;
+                if (found < 0 && cardFinished(new DualCard(loading, len, dis), stable[i])) found = i;
             }
             return found;
         }
