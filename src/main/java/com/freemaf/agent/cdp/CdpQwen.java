@@ -1441,6 +1441,11 @@ int afterInsertLen = afterInsertText.length();
 
     public int getAssistantMessageCount() {         return countAssistantMessages();     }
 
+    /** Returns true if the Qwen stop button is present, i.e. a generation is in flight. */
+    public boolean isGenerationInFlight() {
+        return countStreaming() > 0L;
+    }
+
     private long countStreaming() {
         String expr = "String(document.querySelectorAll(\"" + escapeJs(QwenSelectors.STOP_BUTTON) + "\").length)";
         String v = evaluate(expr);

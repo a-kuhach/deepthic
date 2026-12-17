@@ -369,6 +369,7 @@ public AgentResponse getValidResponse(String prompt, List<File> files) throws Ex
 
             boolean firstSend = true;
             boolean quotaFallbackUsed = false;
+            boolean extensionUsed = false;
 
             while (true) {
 
@@ -430,11 +431,36 @@ String raw;
                     ex.editResendLastUserMessage();
                     continue;
                 } catch (java.util.concurrent.TimeoutException te) {
-
                     AppLogger.warn("CDP waitForResponse timeout: " + te.getMessage());
-
-                    raw = "";
-
+                    if (!extensionUsed && ex.isGenerationInFlight()) {
+                        extensionUsed = true;
+                        AppLogger.warn("CDP waitForResponse: generation still in flight; attempting one bounded extension wait");
+                        try {
+                            raw = ex.waitForResponse(AgentConstants.GENERATION_TIMEOUT_MS);
+                        } catch (QuotaExceededException qe2) {
+                            if (quotaFallbackUsed) {
+                                throw new IllegalStateException("CDP: Qwen quota banner persists after the "
+                                        + QwenSelectors.MODEL_NAME_QWEN38_MAX + " fallback; " + qe2.getMessage(), qe2);
+                            }
+                            quotaFallbackUsed = true;
+                            AppLogger.warn("CDP quota fallback (extension): " + qe2.getMessage() + "; switching to "
+                                    + QwenSelectors.MODEL_NAME_QWEN38_MAX + " and edit-resending the last user message");
+                            if (!ex.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)) {
+                                throw new IllegalStateException("CDP quota fallback: model switch to "
+                                        + QwenSelectors.MODEL_NAME_QWEN38_MAX + " failed", qe2);
+                            }
+                            ex.editResendLastUserMessage();
+                            continue;
+                        } catch (java.util.concurrent.TimeoutException te2) {
+                            if (ex.isGenerationInFlight()) {
+                                throw new IllegalStateException("CDP: generation still in flight after extended wait; aborting without regenerate attempts", te2);
+                            }
+                            AppLogger.warn("CDP waitForResponse extension timeout (not in flight): " + te2.getMessage());
+                            raw = "";
+                        }
+                    } else {
+                        raw = "";
+                    }
                 }
 
                 HistoryService.savePrompt(originalPrompt);
@@ -465,7 +491,7 @@ String raw;
 
             }
 
-            throw new IllegalStateException("CDP: ответ агента не распознан после " + maxRegenAttempts + " регенераций");
+            throw new IllegalStateException("CDP: ответ агента не распознан после " + (regenCount > 0 ? regenCount - 1 : 0) + " регенераций");
 
 
         }

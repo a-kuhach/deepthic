@@ -355,4 +355,102 @@ class QwenSessionCdpModeTest {
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).sendMessage("task");
         org.mockito.Mockito.verifyNoInteractions(inputSimulator);
     }
+
+    @Test
+    void getValidResponseTimeoutInFlightExtendsOnceThenAborts() throws Exception {
+        Config config = Mockito.mock(Config.class);
+        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
+        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
+        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
+        WindowManager windowManager = Mockito.mock(WindowManager.class);
+        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
+        CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
+        when(cdpBootstrap.executor()).thenReturn(cdpQwen);
+        when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
+                .thenThrow(new java.util.concurrent.TimeoutException("first timeout"))
+                .thenThrow(new java.util.concurrent.TimeoutException("extension timeout"));
+        when(cdpQwen.isGenerationInFlight()).thenReturn(true, true);
+        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
+                pixelColorService, windowManager, cdpBootstrap);
+        IllegalStateException ex = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> session.getValidResponse("task"));
+        assertTrue(ex.getMessage().contains("still in flight"), "must name in-flight abort: " + ex.getMessage());
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(2)).waitForResponse(org.mockito.ArgumentMatchers.anyLong());
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.never()).clickRegenerate();
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).sendMessage("task");
+        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
+    }
+
+    @Test
+    void getValidResponseTimeoutNotInFlightRegenerates() throws Exception {
+        Config config = Mockito.mock(Config.class);
+        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
+        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
+        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
+        WindowManager windowManager = Mockito.mock(WindowManager.class);
+        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
+        CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
+        when(cdpBootstrap.executor()).thenReturn(cdpQwen);
+        when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
+                .thenThrow(new java.util.concurrent.TimeoutException("timeout"))
+                .thenReturn("[EXECUTOR]" + System.lineSeparator() + "Write-Output \"USER_MSG: ok\"");
+        when(cdpQwen.isGenerationInFlight()).thenReturn(false);
+        when(cdpQwen.clickRegenerate()).thenReturn(true);
+        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
+                pixelColorService, windowManager, cdpBootstrap);
+        com.freemaf.agent.AgentResponse resp = session.getValidResponse("task");
+        org.junit.jupiter.api.Assertions.assertNotNull(resp);
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(2)).waitForResponse(org.mockito.ArgumentMatchers.anyLong());
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).clickRegenerate();
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).sendMessage("task");
+        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
+    }
+
+    @Test
+    void getValidResponseAbortMessageCarriesActualRegenCount() throws Exception {
+        Config config = Mockito.mock(Config.class);
+        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
+        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
+        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
+        WindowManager windowManager = Mockito.mock(WindowManager.class);
+        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
+        CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
+        when(cdpBootstrap.executor()).thenReturn(cdpQwen);
+        when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
+                .thenReturn("garbage", "garbage", "garbage", "garbage");
+        when(cdpQwen.clickRegenerate()).thenReturn(true);
+        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
+                pixelColorService, windowManager, cdpBootstrap);
+        IllegalStateException ex = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> session.getValidResponse("task"));
+        assertTrue(ex.getMessage().contains("3"), "must carry actual regenCount=3: " + ex.getMessage());
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(3)).clickRegenerate();
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).sendMessage("task");
+        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
+    }
+
+    @Test
+    void getValidResponseExtensionTimeoutNotInFlightFallsThroughToRegenerate() throws Exception {
+        Config config = Mockito.mock(Config.class);
+        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
+        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
+        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
+        WindowManager windowManager = Mockito.mock(WindowManager.class);
+        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
+        CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
+        when(cdpBootstrap.executor()).thenReturn(cdpQwen);
+        when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
+                .thenThrow(new java.util.concurrent.TimeoutException("first"))
+                .thenThrow(new java.util.concurrent.TimeoutException("extension"))
+                .thenReturn("[EXECUTOR]" + System.lineSeparator() + "Write-Output \"USER_MSG: ok\"");
+        when(cdpQwen.isGenerationInFlight()).thenReturn(true, false);
+        when(cdpQwen.clickRegenerate()).thenReturn(true);
+        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
+                pixelColorService, windowManager, cdpBootstrap);
+        com.freemaf.agent.AgentResponse resp = session.getValidResponse("task");
+        org.junit.jupiter.api.Assertions.assertNotNull(resp);
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(3)).waitForResponse(org.mockito.ArgumentMatchers.anyLong());
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).clickRegenerate();
+        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
+    }
 }
