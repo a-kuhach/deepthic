@@ -48,6 +48,7 @@ public final class CdpQwen {
     // Dual-variant poll cadence (not a timeout): every dual wait is bounded by the caller deadline.
     private static final long DUAL_POLL_MS = 150L;
     static final int DUAL_RESEND_ATTEMPTS = 2;
+    static final int EDIT_RESEND_TRIES = 2;
     // Element cap for the post-stop collapse wait; not a generation wait.
     private static final long DUAL_COLLAPSE_WAIT_MS = 10_000L;
 
@@ -93,6 +94,7 @@ public final class CdpQwen {
     private volatile boolean netDiagSubscribed = false;
     private volatile long netDiagSendStartMs = 0L;
     private volatile int netDiagApiRequests = 0;
+    private volatile int netDiagGenerationRequests = 0;
     private Consumer<JsonNode> netReqHandler;
     private Consumer<JsonNode> netRespHandler;
     private Consumer<JsonNode> netFailHandler;
@@ -1276,12 +1278,17 @@ int afterInsertLen = afterInsertText.length();
         lastPreSendCount = countAssistantMessages();
         String snapText = readLastResponseSignal();
         lastPreSendText = (snapText == null) ? "" : snapText;
+        ResendBaseline base = new ResendBaseline(lastPreSendCount, lastPreSendText, netDiagGenerationRequests);
         String clickSend = evaluate(editSendClickExpr());
         if (clickSend == null || !clickSend.startsWith("clicked")) {
             throw new IllegalStateException("editResendLastUserMessage: edit send not clickable: " + clickSend);
         }
         if (!waitEditResendAccepted()) {
             throw new IllegalStateException("editResendLastUserMessage: edit-resend not accepted by the site");
+        }
+        long proofDeadline = System.currentTimeMillis() + EDIT_RESEND_ACCEPT_CAP_MS;
+        if (!waitNewGenerationStarted(base, proofDeadline)) {
+            throw new IllegalStateException("editResendLastUserMessage: edit-resend started no new generation");
         }
         AppLogger.info("CdpQwen.editResendLastUserMessage: accepted; preCount=" + lastPreSendCount
                 + " preLen=" + lastPreSendText.length());
@@ -1338,6 +1345,65 @@ int afterInsertLen = afterInsertText.length();
         String expr = editComposerStateExpr();
         while (System.currentTimeMillis() < deadline) {
             if ("open".equals(evaluate(expr))) return true;
+            sleep(EDIT_POLL_MS);
+        }
+        return false;
+    }
+
+    private record ResendBaseline(int count, String text, int generationRequests) { }
+
+    private String newGenerationStateExpr() {
+        String[] parts = {
+            "(function(){var ms=document.querySelectorAll(\"",
+            escapeJs(QwenSelectors.ASSISTANT_MESSAGE),
+            "\");var m=ms.length==0?null:ms[ms.length-1];",
+            "var load=m?m.querySelectorAll(\"[class*=response-loading]\").length:0;",
+            "var stop=document.querySelectorAll(\"",
+            escapeJs(QwenSelectors.STOP_BUTTON),
+            "\").length;",
+            "return ms.length+\"|\"+stop+\"|\"+load;})()"
+        };
+        return String.join("", parts);
+    }
+
+    private boolean waitNewGenerationStarted(ResendBaseline base, long deadline) {
+        String expr = newGenerationStateExpr();
+        int emptyStreak = 0;
+        while (System.currentTimeMillis() < deadline) {
+            if (EmergencyStop.isStopped() || Thread.currentThread().isInterrupted()) {
+                throw new IllegalStateException("waitNewGenerationStarted aborted by user stop or thread interrupt");
+            }
+            if (netDiagGenerationRequests > base.generationRequests()) {
+                AppLogger.info("editResend proof: new generation request observed");
+                return true;
+            }
+            String s = evaluate(expr);
+            if (s != null) {
+                String[] p = s.split("\\|");
+                if (p.length == 3) {
+                    int count = 0;
+                    int stop = 0;
+                    int loading = 0;
+                    try { count = Integer.parseInt(p[0].trim()); } catch (Exception ignored) { }
+                    try { stop = Integer.parseInt(p[1].trim()); } catch (Exception ignored) { }
+                    try { loading = Integer.parseInt(p[2].trim()); } catch (Exception ignored) { }
+                    if (stop > 0 || loading > 0 || count > base.count()) {
+                        AppLogger.info("editResend proof: stop=" + stop + " loading=" + loading + " count=" + count);
+                        return true;
+                    }
+                }
+            }
+            String cur = readLastResponseSignal();
+            if (cur == null) { cur = ""; }
+            if (cur.isEmpty() && !base.text().isEmpty()) {
+                emptyStreak = emptyStreak + 1;
+                if (emptyStreak >= 3) {
+                    AppLogger.info("editResend proof: filler answer disappeared");
+                    return true;
+                }
+            } else {
+                emptyStreak = 0;
+            }
             sleep(EDIT_POLL_MS);
         }
         return false;
@@ -1548,34 +1614,6 @@ int afterInsertLen = afterInsertText.length();
             return;
         }
         AppLogger.info("handleDualVariants: stop clicked immediately on dual detection");
-        // Wait for the regenerate button to appear after stop (dual filler render complete)
-        String regenExpr = "(function(){var ms=document.querySelectorAll(\"" + escapeJs(QwenSelectors.ASSISTANT_MESSAGE) + "\");"
-                + "for(var i=ms.length-1;i>=0;i--){var m=ms[i];"
-                + "var bs=m.querySelectorAll(\"button\");"
-                + "for(var j=0;j<bs.length;j++){var b=bs[j];"
-                + "var cls=b.className||\"\";var u=b.querySelector(\"svg use\");"
-                + "var href=u?(u.getAttribute(\"href\")||u.getAttribute(\"xlink:href\")||\"\"):\"\";"
-                + "if(cls.indexOf(\"-regenerate\")>=0||href===\"#qwpcicon-refresh\")return \"ready\";}}"
-                + "return \"waiting\";})()";
-        long regenDeadline = System.currentTimeMillis() + DUAL_COLLAPSE_WAIT_MS;
-        if (regenDeadline > deadline) { regenDeadline = deadline; }
-        boolean regenReady = false;
-        while (System.currentTimeMillis() < regenDeadline) {
-            if (EmergencyStop.isStopped() || Thread.currentThread().isInterrupted()) {
-                throw new IllegalStateException("handleDualVariants aborted by user stop or thread interrupt");
-            }
-            String rg = evaluate(regenExpr);
-            if ("ready".equals(rg)) {
-                regenReady = true;
-                AppLogger.info("handleDualVariants: regenerate button appeared (dual filler render complete)");
-                break;
-            }
-            sleep(DUAL_POLL_MS);
-        }
-        if (!regenReady) {
-            AppLogger.warn("handleDualVariants: regenerate button did not appear within " + DUAL_COLLAPSE_WAIT_MS
-                    + " ms; continuing with prefer anyway");
-        }
         String preferExpr = "(function(){var ws=document.querySelectorAll(\""
                 + escapeJs(QwenSelectors.DUAL_MESSAGE) + "\");"
                 + "if(ws.length===0)return \"no-dual\";var w=ws[ws.length-1];"
@@ -1605,15 +1643,49 @@ int afterInsertLen = afterInsertText.length();
             AppLogger.warn("handleDualVariants: prefer not enabled within " + DUAL_COLLAPSE_WAIT_MS
                     + " ms; continuing with edit-resend");
         }
+        String[] regenParts = {
+            "(function(){var ms=document.querySelectorAll(\"",
+            escapeJs(QwenSelectors.ASSISTANT_MESSAGE),
+            "\");if(ms.length===0)return \"waiting\";var m=ms[ms.length-1];",
+            "var bs=m.querySelectorAll(\"button\");",
+            "for(var j=0;j<bs.length;j++){var b=bs[j];var cls=b.className||\"\";",
+            "var u=b.querySelector(\"svg use\");",
+            "var href=u?(u.getAttribute(\"href\")||u.getAttribute(\"xlink:href\")||\"\"):\"\";",
+            "if(cls.indexOf(\"-regenerate\")>=0||href===\"#qwpcicon-refresh\")return \"ready\";}",
+            "return \"waiting\";})()"
+        };
+        String regenExpr = String.join("", regenParts);
         resendCounter[0]++;
-        try {
-            editResendLastUserMessage();
-            AppLogger.info("handleDualVariants: edit-resend accepted (attempt " + resendCounter[0]
-                    + "/" + DUAL_RESEND_ATTEMPTS + ")");
-        } catch (Exception e) {
-            AppLogger.warn("handleDualVariants: edit-resend failed: " + e.getMessage());
-            handleDualVariantsWaitFinish(deadline);
+        for (int attempt = 1; attempt <= EDIT_RESEND_TRIES; attempt++) {
+            long regenDeadline = System.currentTimeMillis() + DUAL_COLLAPSE_WAIT_MS;
+            if (regenDeadline > deadline) { regenDeadline = deadline; }
+            boolean regenReady = false;
+            while (System.currentTimeMillis() < regenDeadline) {
+                if (EmergencyStop.isStopped() || Thread.currentThread().isInterrupted()) {
+                    throw new IllegalStateException("handleDualVariants aborted by user stop or thread interrupt");
+                }
+                if ("ready".equals(evaluate(regenExpr))) {
+                    regenReady = true;
+                    AppLogger.info("handleDualVariants: regenerate button appeared (dual filler render complete)");
+                    break;
+                }
+                sleep(DUAL_POLL_MS);
+            }
+            if (!regenReady) {
+                AppLogger.warn("handleDualVariants: regenerate button did not appear within " + DUAL_COLLAPSE_WAIT_MS
+                        + " ms; continuing with edit-resend anyway");
+            }
+            try {
+                editResendLastUserMessage();
+                AppLogger.info("handleDualVariants: edit-resend accepted (attempt " + resendCounter[0]
+                        + "/" + DUAL_RESEND_ATTEMPTS + ", try " + attempt + "/" + EDIT_RESEND_TRIES + ")");
+                return;
+            } catch (Exception e) {
+                AppLogger.warn("handleDualVariants: edit-resend failed (try " + attempt + "/" + EDIT_RESEND_TRIES
+                        + "): " + e.getMessage());
+            }
         }
+        handleDualVariantsWaitFinish(deadline);
     }
 
     /**
@@ -1830,6 +1902,9 @@ int afterInsertLen = afterInsertText.length();
                 String reqId = p.path("requestId").asText("?");
 
                 netDiagApiRequests++;
+                if (url.contains("/api/v2/chat/completions") && !url.contains("/stop") && "POST".equals(m)) {
+                    netDiagGenerationRequests++;
+                }
 
                 AppLogger.info("NET-DIAG req: " + m + " " + url + " reqId=" + reqId);
 

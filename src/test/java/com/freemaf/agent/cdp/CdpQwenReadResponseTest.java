@@ -337,6 +337,10 @@ class CdpQwenReadResponseTest {
                 dualMounted.set(false);
                 return nestedValue("clicked-prefer");
             }
+            if (e.contains("-regenerate")) {
+                if (preferEnabled.get()) return nestedValue("ready");
+                return nestedValue("waiting");
+            }
             if (e.contains("button.send-button")) {
                 sendClicks.incrementAndGet();
                 return nestedValue("clicked");
@@ -445,6 +449,7 @@ class CdpQwenReadResponseTest {
                 dualMounted.set(false);
                 return nestedValue("clicked-prefer");
             }
+            if (e.contains("-regenerate")) return nestedValue("ready");
             if (e.contains("smrm-card")) {
                 if (!dualMounted.get()) return nestedValue("no-dual");
                 if (preferEnabled.get()) return nestedValue("0|27|0;0|27|0");
@@ -491,7 +496,7 @@ class CdpQwenReadResponseTest {
         assertEquals(body, result);
         assertEquals(2, stopClicks.get(), "immediate stop plus the fallback stop");
         assertEquals(1, preferClicks.get(), "prefer clicked once by the fallback collapse path");
-        assertEquals(1, editCalls.get(), "edit-resend attempted once before the fallback");
+        assertEquals(2, editCalls.get(), "edit-resend retried up to EDIT_RESEND_TRIES before the fallback");
         assertFalse(dualMounted.get(), "dual wrapper must be collapsed by the fallback");
     }
 
@@ -516,6 +521,7 @@ class CdpQwenReadResponseTest {
             if (e.contains("qwpcicon-edit")) return nestedValue("clicked-edit");
             if (e.contains("qwen-edit-content-textarea")) return nestedValue("open");
             if (e.contains("qwen-chat-v2-btn-black")) return nestedValue("clicked-edit-send");
+            if (e.contains("response-loading")) return nestedValue("1|1|0");
             if (e.contains("stop-button") && e.contains("exceed-limit-error-card")) return nestedValue("closed|1|0");
             return nestedValue("1");
         });
@@ -527,6 +533,8 @@ class CdpQwenReadResponseTest {
         assertTrue(editClicked, "edit button under last own user message must be clicked");
         assertTrue(sendScoped, "send must be scoped inside the edit composer");
         assertTrue(noBottomSend, "bottom composer send-button must never be used");
+        boolean proofChecked = exprs.stream().anyMatch(e -> e.contains("response-loading"));
+        assertTrue(proofChecked, "resend must prove that a new generation started");
     }
 
     @Test
@@ -570,6 +578,7 @@ class CdpQwenReadResponseTest {
                 dualMounted.set(false);
                 return nestedValue("clicked-prefer");
             }
+            if (e.contains("-regenerate")) return nestedValue("ready");
             if (e.contains("smrm-card")) {
                 if (dualMounted.get()) return nestedValue("2|0|1;2|0|1");
                 return nestedValue("no-dual");
@@ -596,12 +605,30 @@ class CdpQwenReadResponseTest {
             dualMounted.set(true);
             return null;
         }).when(spy).editResendLastUserMessage();
-        IllegalStateException ex = assertThrows(IllegalStateException.class, () -> spy.waitForResponse(45000L));
+        IllegalStateException ex = assertThrows(IllegalStateException.class, () -> spy.waitForResponse(8000L));
         assertTrue(ex.getMessage().contains("dual variants did not collapse"),
                 "bounded resends must fall back to the collapse path: " + ex.getMessage());
         assertEquals(2, editCalls.get(), "at most DUAL_RESEND_ATTEMPTS edit-resends per wait call");
         assertEquals(2, stopClicks.get(), "one immediate stop per bounded resend cycle");
         assertEquals(2, preferClicks.get(), "one collapse prefer click per bounded resend cycle");
         verify(spy, times(2)).editResendLastUserMessage();
+    }
+
+    @Test
+    void editResendThrowsWhenNoNewGenerationStarts() throws Exception {
+        TabSession tab = mock(TabSession.class);
+        when(tab.send(eq("Runtime.evaluate"), any())).thenAnswer(inv -> {
+            Map p = inv.getArgument(1);
+            String e = String.valueOf(p.get("expression"));
+            if (e.contains("qwpcicon-edit")) return nestedValue("clicked-edit");
+            if (e.contains("qwen-edit-content-textarea")) return nestedValue("open");
+            if (e.contains("qwen-chat-v2-btn-black")) return nestedValue("clicked-edit-send");
+            if (e.contains("stop-button") && e.contains("exceed-limit-error-card")) return nestedValue("closed|0|0");
+            if (e.contains("response-loading")) return nestedValue("1|0|0");
+            return nestedValue("1");
+        });
+        CdpQwen ds = dsWithTab(tab);
+        IllegalStateException ex = assertThrows(IllegalStateException.class, ds::editResendLastUserMessage);
+        assertTrue(ex.getMessage().contains("no new generation"), "named error must state no new generation");
     }
 }
