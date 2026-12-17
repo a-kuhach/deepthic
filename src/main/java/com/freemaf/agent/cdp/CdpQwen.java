@@ -2202,17 +2202,20 @@ int afterInsertLen = afterInsertText.length();
     private String waitForDropPoint() throws CdpAttachException {
         long deadline = System.currentTimeMillis() + ATTACH_DROP_READY_TIMEOUT_MS;
         String[] parts = {
-            "String((function(){try{var t=document.querySelector(\"",
+            "String((function(){try{var ts=document.querySelectorAll(\"",
             escapeJs(QwenSelectors.INPUT),
-            "\");if(!t)return \"\";var p=t;",
-            "for(var i=0;i!==8&&p;i++){var ks=Object.keys(p);var rk=\"\";",
+            "\");for(var k=0;k!==ts.length;k++){var t=ts[k];var p=t;var found=false;",
+            "for(var i=0;i!==40&&p;i++){var ks=Object.keys(p);var rk=\"\";",
             "for(var j=0;j!==ks.length;j++){",
             "if(ks[j].indexOf(\"__reactProps$\")===0){rk=ks[j];break;}}",
             "if(rk!==\"\"){var pr=p[rk];",
-            "if(typeof pr.onDrop===\"function\"&&typeof pr.onDragOver===\"function\"){",
+            "if(typeof pr.onDrop===\"function\"&&typeof pr.onDragOver===\"function\"){found=true;break;}}",
+            "p=p.parentElement;}",
+            "if(!found)continue;",
             "t.scrollIntoView({block:\"center\"});var r=t.getBoundingClientRect();",
+            "if(r.width!==0&&r.height!==0){",
             "return JSON.stringify({x:r.left+r.width/2,y:r.top+r.height/2});}}",
-            "p=p.parentElement;}return \"\";}catch(e){return \"\";}})())"
+            "return \"\";}catch(e){return \"\";}})())"
         };
         String expr = String.join("", parts);
         while (System.currentTimeMillis() < deadline) {

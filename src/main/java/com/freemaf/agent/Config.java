@@ -129,7 +129,7 @@ DEFAULTS.put("config.migrated.v5", "false");
 
         DEFAULTS.put("marker.search.dy", "403");
 
-        DEFAULTS.put("timeout.generation_ms", "180000");
+        DEFAULTS.put("timeout.generation_ms", "300000");
 
         DEFAULTS.put("timeout.script_ms", "120000");
 
@@ -683,17 +683,28 @@ java.util.List<String> obsolete = new java.util.ArrayList<>();
         props.setProperty("session.resumeAfterStop", String.valueOf(value));
         persist();
     }
-
-
-    public String getResumeAfterStopRole() {
-        String v = get("session.resumeAfterStopRole", "EXECUTOR");
-        return (v == null || v.isBlank()) ? "EXECUTOR" : v;
-    }
-
-    public void setResumeAfterStopRole(String role) {
-        props.setProperty("session.resumeAfterStopRole", (role == null || role.isBlank()) ? "EXECUTOR" : role);
-        persist();
-    }
+
+
+
+
+    public String getResumeAfterStopRole() {
+
+        String v = get("session.resumeAfterStopRole", "EXECUTOR");
+
+        return (v == null || v.isBlank()) ? "EXECUTOR" : v;
+
+    }
+
+
+
+    public void setResumeAfterStopRole(String role) {
+
+        props.setProperty("session.resumeAfterStopRole", (role == null || role.isBlank()) ? "EXECUTOR" : role);
+
+        persist();
+
+    }
+
 
     @Deprecated
     public int getInputAreaDyOffset() {
@@ -868,15 +879,24 @@ java.util.List<String> obsolete = new java.util.ArrayList<>();
     }
 
 
-    public boolean isMigratedV8() {
-        return "true".equalsIgnoreCase(get("config.migrated.v8", "false"));
-    }
-
-    public void setMigratedV8(boolean value) {
-        props.setProperty("config.migrated.v8", String.valueOf(value));
-    }
-
-        public int getWindowGrowthStepPx() {
+    public boolean isMigratedV8() {
+
+        return "true".equalsIgnoreCase(get("config.migrated.v8", "false"));
+
+    }
+
+
+
+    public void setMigratedV8(boolean value) {
+
+        props.setProperty("config.migrated.v8", String.valueOf(value));
+
+    }
+
+
+
+    
+    public int getWindowGrowthStepPx() {
         int value = getInt("window.growth.step.px", 10);
         return value >= 1 ? value : 10;
     }
