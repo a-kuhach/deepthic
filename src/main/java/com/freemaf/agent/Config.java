@@ -129,7 +129,7 @@ DEFAULTS.put("config.migrated.v5", "false");
 
         DEFAULTS.put("marker.search.dy", "403");
 
-        DEFAULTS.put("timeout.generation_ms", "300000");
+        DEFAULTS.put("timeout.generation_ms", "600000");
 
         DEFAULTS.put("timeout.script_ms", "120000");
 

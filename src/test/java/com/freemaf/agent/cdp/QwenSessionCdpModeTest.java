@@ -453,4 +453,14 @@ class QwenSessionCdpModeTest {
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).clickRegenerate();
         org.mockito.Mockito.verifyNoInteractions(inputSimulator);
     }
+
+    @Test
+    void generationBudgetIsTenMinutesAndLoginWaitUnchanged() {
+        org.junit.jupiter.api.Assertions.assertEquals(600000L,
+                com.freemaf.agent.AgentConstants.GENERATION_TIMEOUT_MS,
+                "2.3R6: one generation attempt waits ten minutes");
+        org.junit.jupiter.api.Assertions.assertEquals(300000L,
+                com.freemaf.agent.AgentConstants.ADD_PROFILE_LOGIN_WAIT_MS,
+                "2.3R6 keep-list: the manual add-profile login wait stays five minutes");
+    }
 }
