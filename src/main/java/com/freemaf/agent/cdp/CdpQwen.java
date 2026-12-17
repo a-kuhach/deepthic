@@ -76,6 +76,14 @@ public final class CdpQwen {
     private static final long EDIT_COMPOSER_CAP_MS = 5000L;
     private static final long EDIT_RESEND_ACCEPT_CAP_MS = 10000L;
 
+    /** Service-stall regenerate cadence (2.3R12): five minutes of no progress on a retryable state. */
+    private static final long SERVICE_STALL_REGEN_INTERVAL_MS = 300_000L;
+
+    /** Service-stall regenerate bound per waitForResponse call; a permanent outage still terminates. */
+    private static final int SERVICE_STALL_REGEN_TRIES = 6;
+
+    private long stallRegenIntervalMs = SERVICE_STALL_REGEN_INTERVAL_MS;
+
 
 
     private final CdpSession session;
@@ -1170,6 +1178,9 @@ int afterInsertLen = afterInsertText.length();
         int stableCount = 0;
         int[] dualResendAttempts = new int[1];
 
+        long stallSinceMs = 0L;
+        int stallRegenTries = 0;
+
         while (System.currentTimeMillis() < deadline) {
             String tabAlive = evaluate("String(1)");
             if (!"1".equals(tabAlive)) {
@@ -1240,12 +1251,30 @@ int afterInsertLen = afterInsertText.length();
                 continue;
             }
 
-            // Use interim signal snapshot for stabilization (not final extraction).
+            // Interim signal snapshot for stabilization; also the service-stall detector (2.3R12).
             String cur = readLastResponseSignal();
+            boolean complete = isResponseComplete(cur) || lastSlotHasCodeBlock();
+            if (cur == null || cur.isEmpty() || complete) {
+                stallSinceMs = 0L;
+            } else if (stallSinceMs == 0L) {
+                stallSinceMs = System.currentTimeMillis();
+            } else if (System.currentTimeMillis() - stallSinceMs >= stallRegenIntervalMs) {
+                if (stallRegenTries < SERVICE_STALL_REGEN_TRIES) {
+                    stallRegenTries++;
+                    boolean clicked = clickRegenerate();
+                    AppLogger.warn("CdpQwen.waitForResponse: service stall, no progress for "
+                            + stallRegenIntervalMs + " ms; regenerate retry " + stallRegenTries
+                            + "/" + SERVICE_STALL_REGEN_TRIES + " clicked=" + clicked);
+                    deadline = System.currentTimeMillis() + timeoutMs;
+                } else {
+                    AppLogger.warn("CdpQwen.waitForResponse: service stall regenerate retries exhausted; "
+                            + "the caller deadline still bounds this wait");
+                }
+                stallSinceMs = System.currentTimeMillis();
+            }
             if (cur != null && !cur.isEmpty()) {
                 boolean isNew = computeIsNew(cur, preText, curCount, preCount, false);
                 if (isNew) {
-                    boolean complete = isResponseComplete(cur) || lastSlotHasCodeBlock();
                     if (complete && cur.equals(last)) {
                         stableCount++;
                         if (stableCount >= 8) {
@@ -1257,8 +1286,6 @@ int afterInsertLen = afterInsertText.length();
                     last = cur;
                 }
             }
-
-            sleep(POLL_INTERVAL_MS);
         }
 
         throw new TimeoutException("response did not stabilize within " + timeoutMs + " ms [preCount=" + preCount + " cur=" + countAssistantMessages() + " lastLen=" + (last == null ? 0 : last.length()) + "]");
@@ -1526,6 +1553,11 @@ int afterInsertLen = afterInsertText.length();
     /** Returns true if the Qwen stop button is present, i.e. a generation is in flight. */
     public boolean isGenerationInFlight() {
         return countStreaming() > 0L;
+    }
+
+    /** Test seam: shorten the service-stall regenerate cadence so unit tests need no five-minute wait. */
+    void setStallRegenIntervalForTest(long ms) {
+        this.stallRegenIntervalMs = ms;
     }
 
     private long countStreaming() {
