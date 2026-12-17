@@ -22,6 +22,8 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.verify;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 
 class CdpQwenReadResponseTest {
 
@@ -304,33 +306,57 @@ class CdpQwenReadResponseTest {
     }
 
     @Test
-    void waitForResponseCollapsesDualThenExtracts() throws Exception {
+    void waitForResponseStopsDualImmediatelyAndEditResends() throws Exception {
         TabSession tab = mock(TabSession.class);
         final java.util.concurrent.atomic.AtomicBoolean dualMounted =
                 new java.util.concurrent.atomic.AtomicBoolean(true);
+        final java.util.concurrent.atomic.AtomicBoolean preferEnabled =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
         final java.util.concurrent.atomic.AtomicInteger stopClicks =
                 new java.util.concurrent.atomic.AtomicInteger();
         final java.util.concurrent.atomic.AtomicInteger preferClicks =
+                new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger sendClicks =
+                new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger editCalls =
+                new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger genPolls =
                 new java.util.concurrent.atomic.AtomicInteger();
         final String body = "Write-Output \"USER_MSG: ok\"";
         when(tab.send(eq("Runtime.evaluate"), any())).thenAnswer(inv -> {
             Map p = inv.getArgument(1);
             String e = String.valueOf(p.get("expression"));
-            if (e.contains("clicked-stop")) { stopClicks.incrementAndGet(); return nestedValue("clicked-stop"); }
+            if (e.contains("clicked-stop")) {
+                stopClicks.incrementAndGet();
+                preferEnabled.set(true);
+                return nestedValue("clicked-stop");
+            }
             if (e.contains("clicked-prefer")) {
+                if (!preferEnabled.get()) return nestedValue("disabled");
                 preferClicks.incrementAndGet();
                 dualMounted.set(false);
                 return nestedValue("clicked-prefer");
             }
+            if (e.contains("button.send-button")) {
+                sendClicks.incrementAndGet();
+                return nestedValue("clicked");
+            }
             if (e.contains("smrm-card")) {
-                if (dualMounted.get()) return nestedValue("2|0|1;0|27|0");
+                if (dualMounted.get()) return nestedValue("2|0|1;2|0|1");
                 return nestedValue("no-dual");
             }
             if (e.contains("getBoundingClientRect")) return nestedValue("{\"x\":120.5,\"y\":80.5}");
             if (e.contains("blocks")) return nestedValue("{\"blocks\":1,\"copies\":1}");
-            if (e.contains("[code-present]")) return nestedValue(body);
+            if (e.contains("[code-present]")) {
+                if (genPolls.get() != 0) return nestedValue("Generation interrupted");
+                return nestedValue(body);
+            }
             if (e.contains("pre.qwen-markdown-code")) return nestedValue("1");
-            if (e.contains("button.stop-button")) return nestedValue("0");
+            if (e.contains("button.stop-button")) {
+                if (dualMounted.get()) return nestedValue("1");
+                if (genPolls.get() != 0) { genPolls.decrementAndGet(); return nestedValue("1"); }
+                return nestedValue("0");
+            }
             if (e.contains("exceed-limit-error-card")) return nestedValue("0");
             if (e.contains("qwen-chat-message-dual-message")) {
                 if (dualMounted.get()) return nestedValue("1");
@@ -349,11 +375,17 @@ class CdpQwenReadResponseTest {
         when(clip.getTextWithRetry()).thenAnswer(inv -> sentinel[0]);
         when(clip.getText()).thenReturn(body);
         ds.setClipboardService(clip);
-        String result = ds.waitForResponse(30000L);
+        CdpQwen spy = spy(ds);
+        doAnswer(inv -> { editCalls.incrementAndGet(); genPolls.set(2); return null; })
+                .when(spy).editResendLastUserMessage();
+        String result = spy.waitForResponse(30000L);
         assertEquals(body, result);
-        assertEquals(1, stopClicks.get(), "stop clicked once during dual collapse");
-        assertEquals(1, preferClicks.get(), "prefer clicked once during dual collapse");
+        assertEquals(1, stopClicks.get(), "stop clicked immediately while both cards still stream");
+        assertEquals(1, preferClicks.get(), "prefer clicked once to collapse the interrupted wrapper");
+        assertEquals(1, editCalls.get(), "edit-resend invoked exactly once");
+        assertEquals(0, sendClicks.get(), "no new sendMessage after the edit-resend");
         assertFalse(dualMounted.get(), "dual wrapper must be collapsed");
+        verify(spy, times(1)).editResendLastUserMessage();
     }
 
     @Test
@@ -388,28 +420,79 @@ class CdpQwenReadResponseTest {
     }
 
     @Test
-    void waitForResponseDoesNotClickStopWhileAllCardsStream() throws Exception {
+    void waitForResponseFallsBackToCollapseWhenEditResendFails() throws Exception {
         TabSession tab = mock(TabSession.class);
-        final java.util.concurrent.atomic.AtomicInteger stopClicks = new java.util.concurrent.atomic.AtomicInteger();
-        final java.util.concurrent.atomic.AtomicInteger preferClicks = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicBoolean dualMounted =
+                new java.util.concurrent.atomic.AtomicBoolean(true);
+        final java.util.concurrent.atomic.AtomicBoolean preferEnabled =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicInteger stopClicks =
+                new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger preferClicks =
+                new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger editCalls =
+                new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger genPolls =
+                new java.util.concurrent.atomic.AtomicInteger();
+        final String body = "Write-Output \"USER_MSG: ok\"";
         when(tab.send(eq("Runtime.evaluate"), any())).thenAnswer(inv -> {
             Map p = inv.getArgument(1);
             String e = String.valueOf(p.get("expression"));
             if (e.contains("clicked-stop")) { stopClicks.incrementAndGet(); return nestedValue("clicked-stop"); }
-            if (e.contains("clicked-prefer")) { preferClicks.incrementAndGet(); return nestedValue("clicked-prefer"); }
-            if (e.contains("smrm-card")) return nestedValue("2|0|1;2|0|1");
+            if (e.contains("clicked-prefer")) {
+                if (!preferEnabled.get()) return nestedValue("disabled");
+                preferClicks.incrementAndGet();
+                dualMounted.set(false);
+                return nestedValue("clicked-prefer");
+            }
+            if (e.contains("smrm-card")) {
+                if (!dualMounted.get()) return nestedValue("no-dual");
+                if (preferEnabled.get()) return nestedValue("0|27|0;0|27|0");
+                return nestedValue("2|0|1;2|0|1");
+            }
+            if (e.contains("getBoundingClientRect")) return nestedValue("{\"x\":120.5,\"y\":80.5}");
+            if (e.contains("blocks")) return nestedValue("{\"blocks\":1,\"copies\":1}");
+            if (e.contains("[code-present]")) {
+                if (genPolls.get() != 0) return nestedValue("Generation interrupted");
+                return nestedValue(body);
+            }
+            if (e.contains("pre.qwen-markdown-code")) return nestedValue("1");
+            if (e.contains("button.stop-button")) {
+                if (dualMounted.get()) return nestedValue("1");
+                if (genPolls.get() != 0) { genPolls.decrementAndGet(); return nestedValue("1"); }
+                return nestedValue("0");
+            }
             if (e.contains("exceed-limit-error-card")) return nestedValue("0");
-            if (e.contains("qwen-chat-message-dual-message")) return nestedValue("1");
-            if (e.contains("button.stop-button")) return nestedValue("1");
-            if (e.contains("div.chat-response-message-right")) return nestedValue("2");
+            if (e.contains("qwen-chat-message-dual-message")) {
+                if (dualMounted.get()) return nestedValue("1");
+                return nestedValue("0");
+            }
+            if (e.contains("div.chat-response-message-right")) {
+                if (dualMounted.get()) return nestedValue("2");
+                return nestedValue("1");
+            }
             return nestedValue("1");
         });
         CdpQwen ds = dsWithTab(tab);
-        IllegalStateException ex = assertThrows(IllegalStateException.class, () -> ds.waitForResponse(1200L));
-        assertTrue(ex.getMessage().contains("dual variants did not collapse"),
-                "must time out in the dual handler: " + ex.getMessage());
-        assertEquals(0, stopClicks.get(), "stop must not be clicked while all cards stream");
-        assertEquals(0, preferClicks.get(), "prefer must not be clicked while all cards stream");
+        ClipboardService clip = mock(ClipboardService.class);
+        final String[] sentinel = new String[1];
+        doAnswer(inv -> { sentinel[0] = inv.getArgument(0); return null; }).when(clip).setText(anyString());
+        when(clip.getTextWithRetry()).thenAnswer(inv -> sentinel[0]);
+        when(clip.getText()).thenReturn(body);
+        ds.setClipboardService(clip);
+        CdpQwen spy = spy(ds);
+        doAnswer(inv -> {
+            editCalls.incrementAndGet();
+            preferEnabled.set(true);
+            genPolls.set(2);
+            throw new IllegalStateException("edit composer not available");
+        }).when(spy).editResendLastUserMessage();
+        String result = spy.waitForResponse(30000L);
+        assertEquals(body, result);
+        assertEquals(2, stopClicks.get(), "immediate stop plus the fallback stop");
+        assertEquals(1, preferClicks.get(), "prefer clicked once by the fallback collapse path");
+        assertEquals(1, editCalls.get(), "edit-resend attempted once before the fallback");
+        assertFalse(dualMounted.get(), "dual wrapper must be collapsed by the fallback");
     }
 
     @Test
@@ -465,5 +548,60 @@ class CdpQwenReadResponseTest {
             assertEquals(-1, tracker.firstFinished("0|95|0"), "eligible poll " + i + " must not finish yet");
         }
         assertEquals(0, tracker.firstFinished("0|95|0"), "sixth eligible poll finishes the card");
+    }
+
+    @Test
+    void waitForResponseBoundsDualResendsThenThrows() throws Exception {
+        TabSession tab = mock(TabSession.class);
+        final java.util.concurrent.atomic.AtomicBoolean dualMounted =
+                new java.util.concurrent.atomic.AtomicBoolean(true);
+        final java.util.concurrent.atomic.AtomicInteger stopClicks =
+                new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger preferClicks =
+                new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger editCalls =
+                new java.util.concurrent.atomic.AtomicInteger();
+        when(tab.send(eq("Runtime.evaluate"), any())).thenAnswer(inv -> {
+            Map p = inv.getArgument(1);
+            String e = String.valueOf(p.get("expression"));
+            if (e.contains("clicked-stop")) { stopClicks.incrementAndGet(); return nestedValue("clicked-stop"); }
+            if (e.contains("clicked-prefer")) {
+                preferClicks.incrementAndGet();
+                dualMounted.set(false);
+                return nestedValue("clicked-prefer");
+            }
+            if (e.contains("smrm-card")) {
+                if (dualMounted.get()) return nestedValue("2|0|1;2|0|1");
+                return nestedValue("no-dual");
+            }
+            if (e.contains("exceed-limit-error-card")) return nestedValue("0");
+            if (e.contains("qwen-chat-message-dual-message")) {
+                if (dualMounted.get()) return nestedValue("1");
+                return nestedValue("0");
+            }
+            if (e.contains("button.stop-button")) {
+                if (dualMounted.get()) return nestedValue("1");
+                return nestedValue("0");
+            }
+            if (e.contains("div.chat-response-message-right")) {
+                if (dualMounted.get()) return nestedValue("2");
+                return nestedValue("1");
+            }
+            return nestedValue("1");
+        });
+        CdpQwen ds = dsWithTab(tab);
+        CdpQwen spy = spy(ds);
+        doAnswer(inv -> {
+            editCalls.incrementAndGet();
+            dualMounted.set(true);
+            return null;
+        }).when(spy).editResendLastUserMessage();
+        IllegalStateException ex = assertThrows(IllegalStateException.class, () -> spy.waitForResponse(1500L));
+        assertTrue(ex.getMessage().contains("dual variants did not collapse"),
+                "bounded resends must fall back to the collapse path: " + ex.getMessage());
+        assertEquals(2, editCalls.get(), "at most DUAL_RESEND_ATTEMPTS edit-resends per wait call");
+        assertEquals(2, stopClicks.get(), "one immediate stop per bounded resend cycle");
+        assertEquals(2, preferClicks.get(), "one collapse prefer click per bounded resend cycle");
+        verify(spy, times(2)).editResendLastUserMessage();
     }
 }

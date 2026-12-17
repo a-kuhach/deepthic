@@ -47,6 +47,10 @@ public final class CdpQwen {
     private static final long POLL_INTERVAL_MS = 500L;
     // Dual-variant poll cadence (not a timeout): every dual wait is bounded by the caller deadline.
     private static final long DUAL_POLL_MS = 150L;
+    static final int DUAL_RESEND_ATTEMPTS = 2;
+    // Element cap for the post-stop collapse wait; not a generation wait.
+    private static final long DUAL_COLLAPSE_WAIT_MS = 10_000L;
+
     // R3: consecutive unchanged polls required before a dual card counts as finished (not a timeout).
     static final int DUAL_STABLE_POLLS = 6;
 
@@ -507,6 +511,7 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
         long midLog = start + 5_000L;
         boolean midLogged = false;
         String expr = "String(!!document.querySelector(\"" + escapeJs(QwenSelectors.INPUT) + "\"))";
+
         while (System.currentTimeMillis() < deadline) {
             if ("true".equals(evaluate(expr))) return;
             long now = System.currentTimeMillis();
@@ -1157,6 +1162,7 @@ int afterInsertLen = afterInsertText.length();
         long lastDiagMs = 0L;
         String last = "";
         int stableCount = 0;
+        int[] dualResendAttempts = new int[1];
 
         while (System.currentTimeMillis() < deadline) {
             String tabAlive = evaluate("String(1)");
@@ -1188,7 +1194,13 @@ int afterInsertLen = afterInsertText.length();
             try { dualN = Integer.parseInt(dualCount.trim()); } catch (Exception ignored) { }
             if (dualN > 0) {
                 AppLogger.info("CdpQwen.waitForResponse: dual message detected (count=" + dualN + "); collapsing");
-                handleDualVariants(deadline);
+                handleDualVariants(deadline, dualResendAttempts);
+                // Refresh baseline after potential edit-resend
+                preCount = countAssistantMessages();
+                String newPre = readLastResponseSignal();
+                if (newPre != null && !newPre.isEmpty() && !newPre.equals(preText)) {
+                    preText = newPre;
+                }
             }
 
             int curCount = countAssistantMessages();
@@ -1515,7 +1527,72 @@ int afterInsertLen = afterInsertText.length();
         }
     }
 
-    private void handleDualVariants(long deadline) {
+    private void handleDualVariants(long deadline, int[] resendCounter) {
+        if (EmergencyStop.isStopped() || Thread.currentThread().isInterrupted()) {
+            throw new IllegalStateException("handleDualVariants aborted by user stop or thread interrupt");
+        }
+        if (resendCounter[0] >= DUAL_RESEND_ATTEMPTS) {
+            AppLogger.info("handleDualVariants: resend budget exhausted (" + resendCounter[0]
+                    + "/" + DUAL_RESEND_ATTEMPTS + "); falling back to wait-for-finish");
+            handleDualVariantsWaitFinish(deadline);
+            return;
+        }
+        String stopExpr = "(function(){var b=document.querySelector(\"" + escapeJs(QwenSelectors.STOP_BUTTON) + "\");"
+                + "if(!b)return \"no-stop\";"
+                + "if(b.disabled===true||b.getAttribute(\"aria-disabled\")===\"true\")return \"disabled\";"
+                + "b.click();return \"clicked-stop\";})()";
+        String stopRes = evaluate(stopExpr);
+        if (!"clicked-stop".equals(stopRes)) {
+            AppLogger.info("handleDualVariants: stop not clickable (" + stopRes + "); wait-for-finish fallback");
+            handleDualVariantsWaitFinish(deadline);
+            return;
+        }
+        AppLogger.info("handleDualVariants: stop clicked immediately on dual detection");
+        String preferExpr = "(function(){var ws=document.querySelectorAll(\""
+                + escapeJs(QwenSelectors.DUAL_MESSAGE) + "\");"
+                + "if(ws.length===0)return \"no-dual\";var w=ws[ws.length-1];"
+                + "var all=w.querySelectorAll(\"[class*=smrm-card]\");"
+                + "for(var i=0;i<all.length;i++){var c=all[i];"
+                + "if(!c.classList||!c.classList.contains(\"smrm-card\"))continue;"
+                + "var b=c.querySelector(\"" + escapeJs(QwenSelectors.PREFER_BUTTON) + "\");"
+                + "if(!b)continue;"
+                + "if(b.disabled===true||b.getAttribute(\"aria-disabled\")===\"true\")continue;"
+                + "b.click();return \"clicked-prefer\";}return \"disabled\";})()";
+        long preferDeadline = System.currentTimeMillis() + DUAL_COLLAPSE_WAIT_MS;
+        if (preferDeadline > deadline) { preferDeadline = deadline; }
+        boolean collapsed = false;
+        while (System.currentTimeMillis() < preferDeadline) {
+            if (EmergencyStop.isStopped() || Thread.currentThread().isInterrupted()) {
+                throw new IllegalStateException("handleDualVariants aborted by user stop or thread interrupt");
+            }
+            String pr = evaluate(preferExpr);
+            if (pr != null && (pr.startsWith("clicked-prefer") || "no-dual".equals(pr))) {
+                collapsed = true;
+                AppLogger.info("handleDualVariants: dual wrapper collapsed (" + pr + ")");
+                break;
+            }
+            sleep(DUAL_POLL_MS);
+        }
+        if (!collapsed) {
+            AppLogger.warn("handleDualVariants: prefer not enabled within " + DUAL_COLLAPSE_WAIT_MS
+                    + " ms; continuing with edit-resend");
+        }
+        resendCounter[0]++;
+        try {
+            editResendLastUserMessage();
+            AppLogger.info("handleDualVariants: edit-resend accepted (attempt " + resendCounter[0]
+                    + "/" + DUAL_RESEND_ATTEMPTS + ")");
+        } catch (Exception e) {
+            AppLogger.warn("handleDualVariants: edit-resend failed: " + e.getMessage());
+            handleDualVariantsWaitFinish(deadline);
+        }
+    }
+
+    /**
+     * Fallback dual handler: wait for a variant to finish, then prefer and collapse.
+     * Used when edit-resend attempts are exhausted.
+     */
+    private void handleDualVariantsWaitFinish(long deadline) {
         String cardsExpr = "(function(){var ws=document.querySelectorAll(\"" + escapeJs(QwenSelectors.DUAL_MESSAGE) + "\");"
                 + "if(ws.length===0)return \"no-dual\";"
                 + "var w=ws[ws.length-1];var all=w.querySelectorAll(\"[class*=smrm-card]\");var out=[];"
