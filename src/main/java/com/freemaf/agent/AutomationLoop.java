@@ -380,6 +380,21 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
                 + (unserved != null));
     }
 
+    /**
+     * C6 fix A: a fresh run must not inherit the persisted 100-message counter or the migration
+     * flags of a previous app session. Without this reset the frozen warning engine fires on a
+     * brand-new profile with full quota and migrates inside the same account (defects 1 and 4).
+     * The frozen counter engine itself is untouched; only its stale carry-over is cleared.
+     */
+    void resetMigrationStateForFreshRun() {
+        config.setExecutorMessageCount(0L);
+        warningInjected = false;
+        awaitingMigrationConfirm = false;
+        warningPrependPending = false;
+        qwenSession.setAwaitingMigrationConfirm(false);
+        AppLogger.info("AutomationLoop: fresh-run migration state reset (counter=0, flags cleared)");
+    }
+
     public void resumeAfterUserInput() {
         if (!paused) return;
         paused = false;
@@ -870,6 +885,9 @@ config.setExecutorMessageCount(0L);
         debug("AutomationLoop started, executorHwnd="
 
                 + (executorHwnd == null ? "null" : Pointer.nativeValue(executorHwnd)));
+
+        // C6 fix A: clear the stale persisted counter and migration flags before the first prompt.
+        resetMigrationStateForFreshRun();
 
         while (!EmergencyStop.isStopped() && !terminating) {
 

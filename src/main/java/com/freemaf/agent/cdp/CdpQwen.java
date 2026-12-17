@@ -296,7 +296,8 @@ public final class CdpQwen {
             sleep(500L);
         }
 
-        // FIX15: unconditionally force fresh chat via clickNewChat (DOM is virtualized, history not visible)
+        // C6 fix B: force a new chat only when the landed page already carries messages; a fresh
+        // instance already opens on an empty new chat, so clicking New chat would reopen the tab.
         
         // Fix-E (C6, N-62): diagnostic — record the caller of open() so we can identify
 
@@ -322,15 +323,18 @@ public final class CdpQwen {
 
         } catch (Throwable ignored) { }
 
-        AppLogger.info("CdpQwen.open: initial count=" + landedCount + "; forcing fresh chat via clickNewChat() [caller=" + callerTrace + "]");
-
-        String clickResult = clickNewChatWithRetry();
-        AppLogger.info("CdpQwen.open: clickNewChat result = " + clickResult);
-        if ("NOT_FOUND".equals(clickResult)) {
-            AppLogger.warn("CdpQwen.open: clickNewChat NOT_FOUND after retries; failing fast");
-            throw new IllegalStateException("CdpQwen.open: clickNewChat NOT_FOUND");
+        if (landedCount > 0) {
+            AppLogger.info("CdpQwen.open: initial count=" + landedCount + "; forcing fresh chat via clickNewChat() [caller=" + callerTrace + "]");
+            String clickResult = clickNewChatWithRetry();
+            AppLogger.info("CdpQwen.open: clickNewChat result = " + clickResult);
+            if ("NOT_FOUND".equals(clickResult)) {
+                AppLogger.warn("CdpQwen.open: clickNewChat NOT_FOUND after retries; failing fast");
+                throw new IllegalStateException("CdpQwen.open: clickNewChat NOT_FOUND");
+            }
+            sleep(2000L);
+        } else {
+            AppLogger.info("CdpQwen.open: chat already fresh (initial count=0); skipping clickNewChat [caller=" + callerTrace + "]");
         }
-        sleep(2000L);
         
 try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
 

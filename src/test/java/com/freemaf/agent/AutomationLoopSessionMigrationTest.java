@@ -658,5 +658,32 @@ class AutomationLoopSessionMigrationTest {
         loop.resetMigrationStateForNewProfile();
         verify(queue, times(1)).add(unserved);
     }
+
+    @Test
+    void freshRunResetsPersistedCounterAndMigrationFlags() throws Exception {
+        Config cfg = org.mockito.Mockito.spy(newConfig());
+        cfg.setExecutorMessageCount(101L);
+        QwenSession session = mock(QwenSession.class);
+        AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                mock(StatusMarker.class), mock(PromptQueue.class), session,
+                mock(PowerShellExecutor.class), cfg, mockWindowManager());
+        Field warn = AutomationLoop.class.getDeclaredField("warningInjected");
+        warn.setAccessible(true);
+        warn.setBoolean(loop, true);
+        Field await = AutomationLoop.class.getDeclaredField("awaitingMigrationConfirm");
+        await.setAccessible(true);
+        await.setBoolean(loop, true);
+        Field pend = AutomationLoop.class.getDeclaredField("warningPrependPending");
+        pend.setAccessible(true);
+        pend.setBoolean(loop, true);
+        org.mockito.Mockito.clearInvocations(cfg, session);
+        loop.resetMigrationStateForFreshRun();
+        verify(cfg, times(1)).setExecutorMessageCount(0L);
+        org.junit.jupiter.api.Assertions.assertEquals(0L, cfg.getExecutorMessageCount());
+        assertFalse(warn.getBoolean(loop), "warningInjected must be cleared on a fresh run");
+        assertFalse(await.getBoolean(loop), "awaitingMigrationConfirm must be cleared on a fresh run");
+        assertFalse(pend.getBoolean(loop), "warningPrependPending must be cleared on a fresh run");
+        verify(session, times(1)).setAwaitingMigrationConfirm(false);
+    }
 }
 
