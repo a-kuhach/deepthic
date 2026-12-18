@@ -26,6 +26,7 @@ import java.util.List;
 
 
 public final class AutomationLoop implements Runnable {
+    static final int MAX_TOTAL = AgentConstants.PROMPT_SAFE_CAP_CHARS;
 
 
 
@@ -474,7 +475,13 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
             }
             initC.append("Continue the work from WIP.md and MEMORY.md. The context package follows below.")
                     .append(System.lineSeparator()).append(System.lineSeparator());
-            initC.append(new ContextPackager().buildContext(config.getContextPackMaxChars()));
+            int initFixedLen = initC.length()
+                    + SystemInstructionProvider.getMinimalFormatRules().length()
+                    + SystemInstructionProvider.getExecutorRules().length()
+                    + SystemInstructionProvider.getFormatReminder().length()
+                    + promptHeadersLen() + 200;
+            int initBudget = contextBudgetFor(initFixedLen, config.getContextPackMaxChars());
+            initC.append(new ContextPackager().buildContext(initBudget));
             promptQueue.add(Prompt.user(initC.toString(), List.of()));
             awaitingMigrationConfirm = false;
             migratingRole = null;
@@ -694,7 +701,11 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
         sb.append("HANDOFF: restart the review from the current project state. Read agent/project/WIP.md").append(System.lineSeparator());
         sb.append("and agent/project/PLAN.md, then re-evaluate the work and issue your verdict.")
                 .append(System.lineSeparator()).append(System.lineSeparator());
-        sb.append(new ContextPackager().buildContext(config.getContextPackMaxChars()));
+        int handoffFixedLen = sb.length()
+                + SystemInstructionProvider.getFormatReminder().length()
+                + promptHeadersLen() + 200;
+        int handoffBudget = contextBudgetFor(handoffFixedLen, config.getContextPackMaxChars());
+        sb.append(new ContextPackager().buildContext(handoffBudget));
         return sb.toString();
     }
 
@@ -1182,19 +1193,17 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
                         String __sep = System.lineSeparator();
 
-                        int __maxTotal = 20000;
+                        int __maxTotal = MAX_TOTAL;
 
-                        int __headersLen = ("### SYSTEM_INSTRUCTION" + __sep + __sep + "### CONTEXT" + __sep + __sep + "### USER_MESSAGE" + __sep + __sep).length();
+                        int __headersLen = promptHeadersLen();
 
                         int __fixedLen = __minRules.length() + __execRules.length() + prompt.length() + __fmtRem.length() + __headersLen + 200;
 
                         int __configuredCap = config.getContextPackMaxChars();
 
-                        int __contextBudget = __configuredCap;
+                        int __contextBudget = contextBudgetFor(__fixedLen, __configuredCap);
 
-                        if (__fixedLen + __configuredCap > __maxTotal) {
-
-                            __contextBudget = Math.max(500, __maxTotal - __fixedLen);
+                        if (__contextBudget != __configuredCap) {
 
                             AppLogger.warn("wrapped user prompt: context capped from " + __configuredCap + " to " + __contextBudget + " (fixed=" + __fixedLen + ", maxTotal=" + __maxTotal + ")");
 
@@ -1514,7 +1523,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
                 String userMsgs = joinUserMsgs(events);
 
-                int outputLimit = config.getInt("ps.output.limit_chars", 60000);
+                int outputLimit = config.getInt("ps.output.limit_chars", AgentConstants.PS_OUTPUT_LIMIT_CHARS);
 
                 boolean outputTooLarge = filteredResult.stdout() != null && filteredResult.stdout().length() > outputLimit;
 
@@ -2267,5 +2276,17 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
     }
 
+
+    static int contextBudgetFor(int fixedLen, int configuredCap) {
+        if (fixedLen + configuredCap <= MAX_TOTAL) {
+            return configuredCap;
+        }
+        return Math.max(500, MAX_TOTAL - fixedLen);
+    }
+
+    static int promptHeadersLen() {
+        String sep = System.lineSeparator();
+        return ("### SYSTEM_INSTRUCTION" + sep + sep + "### CONTEXT" + sep + sep + "### USER_MESSAGE" + sep + sep).length();
+    }
 }
 

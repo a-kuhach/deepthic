@@ -9,7 +9,7 @@ import java.util.List;
 
 public final class ContextPackager {
 
-    static final int DEFAULT_MAX_CHARS = 12_000;
+    static final int DEFAULT_MAX_CHARS = AgentConstants.CONTEXT_PACK_MAX_CHARS;
 
     static final String PLAN_OMIT_MARKER_PREFIX = "[PLAN omitted: over-budget";
 
@@ -69,15 +69,8 @@ public final class ContextPackager {
         int wipOrig = wipBody.length();
         int planOrig = planBody.length();
 
-        int bodyBudget = initialBodyBudget;
-
-        int memMarkerReserve = truncationMarkerHead(memOrig).length();
-        int memKept = Math.min(memOrig, Math.max(0, bodyBudget - memMarkerReserve));
-        boolean memoryTruncated = memKept < memOrig;
-        String memKeptText = memoryTruncated
-                ? truncationMarkerHead(memOrig - memKept) + memoryBody.substring(memOrig - memKept)
-                : memoryBody;
-        bodyBudget -= memKeptText.length();
+        int planMarkerReserve = planOrig > 0 ? planOmitMarker(planOrig, initialBodyBudget).length() : 0;
+        int bodyBudget = initialBodyBudget - planMarkerReserve;
 
         int wipMarkerReserve = truncationMarkerHead(wipOrig).length();
         int wipKept = Math.min(wipOrig, Math.max(0, bodyBudget - wipMarkerReserve));
@@ -86,6 +79,14 @@ public final class ContextPackager {
                 ? truncationMarkerHead(wipOrig - wipKept) + wipBody.substring(wipOrig - wipKept)
                 : wipBody;
         bodyBudget -= wipKeptText.length();
+
+        int memMarkerReserve = truncationMarkerHead(memOrig).length();
+        int memKept = Math.min(memOrig, Math.max(0, bodyBudget - memMarkerReserve));
+        boolean memoryTruncated = memKept < memOrig;
+        String memKeptText = memoryTruncated
+                ? truncationMarkerHead(memOrig - memKept) + memoryBody.substring(memOrig - memKept)
+                : memoryBody;
+        bodyBudget -= memKeptText.length();
 
         boolean planOmitted = planOrig > bodyBudget;
         String planKeptText = planOmitted ? planOmitMarker(planOrig, bodyBudget) : planBody;
@@ -122,7 +123,7 @@ public final class ContextPackager {
         return "[...TRUNCATED (dropped head " + dropped + " chars)...]";
     }
 
-    static String truncationMarkerTail(int dropped) {
+    public static String truncationMarkerTail(int dropped) {
         return "[...TRUNCATED (dropped tail " + dropped + " chars)...]";
     }
 

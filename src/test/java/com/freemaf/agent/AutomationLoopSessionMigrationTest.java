@@ -861,6 +861,7 @@ class AutomationLoopSessionMigrationTest {
         try (MockedStatic<SystemInstructionProvider> sip = mockStatic(SystemInstructionProvider.class)) {
             sip.when(() -> SystemInstructionProvider.getMinimalFormatRules()).thenReturn("RULES");
             sip.when(() -> SystemInstructionProvider.getReviewerRules("JUDGE")).thenReturn("JUDGE_RULES");
+            sip.when(() -> SystemInstructionProvider.getFormatReminder()).thenReturn("REMINDER");
             loop.performReviewerMigration("JUDGE");
         }
         org.mockito.InOrder order = org.mockito.Mockito.inOrder(boot);
@@ -883,6 +884,7 @@ class AutomationLoopSessionMigrationTest {
         try (MockedStatic<SystemInstructionProvider> sip = mockStatic(SystemInstructionProvider.class)) {
             sip.when(() -> SystemInstructionProvider.getMinimalFormatRules()).thenReturn("RULES");
             sip.when(() -> SystemInstructionProvider.getReviewerRules("CODE_REVIEWER")).thenReturn("CR_RULES");
+            sip.when(() -> SystemInstructionProvider.getFormatReminder()).thenReturn("REMINDER");
             payload = loop.reviewerHandoffPayload("CODE_REVIEWER");
         }
         assertTrue(payload.contains("UNFINISHED REVIEW SUMMARY"), "payload must carry the summary");

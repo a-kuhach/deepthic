@@ -7,19 +7,17 @@ import java.util.List;
 
 public final class AttachmentValidator {
 
-    public static final int MAX_FILES = 20;
-
-    public static final long MAX_FILE_SIZE_BYTES = 50L * 1024L * 1024L;
+    public record Limits(int maxFiles, long maxSizeBytes) {}
 
     private AttachmentValidator() {}
 
-    public static ValidationResult validate(List<File> files) {
+    public static ValidationResult validate(List<File> files, Limits limits) {
 
         if (files == null || files.isEmpty()) return ValidationResult.ok();
 
-        if (files.size() > MAX_FILES) {
+        if (files.size() > limits.maxFiles()) {
 
-            return ValidationResult.error("Too many files: " + files.size() + " (max " + MAX_FILES + ")");
+            return ValidationResult.error("Too many files: " + files.size() + " (max " + limits.maxFiles() + ")");
 
         }
 
@@ -33,9 +31,9 @@ public final class AttachmentValidator {
 
             long size = f.length();
 
-            if (size > MAX_FILE_SIZE_BYTES) {
+            if (size > limits.maxSizeBytes()) {
 
-                return ValidationResult.error("File too large: " + f.getName() + " (" + size + " bytes, max " + MAX_FILE_SIZE_BYTES + ")");
+                return ValidationResult.error("File too large: " + f.getName() + " (" + size + " bytes, max " + limits.maxSizeBytes() + ")");
 
             }
 

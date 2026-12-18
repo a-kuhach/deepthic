@@ -277,16 +277,22 @@ class ConfigTest {
     }
 
     @Test
-    void contextPackMaxCharsDefaultIs100000() {
+    void contextPackMaxCharsDefaultIs60000() {
         Config config = new Config();
-        assertEquals(12000, config.getContextPackMaxChars());
+        String previous = String.valueOf(config.getInt("context.pack.max.chars", 0));
+        try {
+            config.set("context.pack.max.chars", Config.DEFAULTS.get("context.pack.max.chars"));
+            assertEquals(60000, config.getContextPackMaxChars());
+        } finally {
+            config.set("context.pack.max.chars", previous);
+        }
     }
 
     @Test
     void contextPackMaxCharsRejectsLowValue() {
         Config config = new Config();
         config.set("context.pack.max.chars", "500");
-        assertEquals(12000, config.getContextPackMaxChars());
+        assertEquals(60000, config.getContextPackMaxChars());
     }
 
     @Test
@@ -359,61 +365,244 @@ class ConfigTest {
         }
     }
 
-
-    @Test
-    void migratedV8LowersDefaultCapTo12000() {
-        Config config = new Config();
-        String prevV8 = config.get("config.migrated.v8", "false");
-        String prevCap = config.get("context.pack.max.chars", "100000");
-        config.set("config.migrated.v8", "false");
-        config.set("context.pack.max.chars", "100000");
-        try {
-            config.migrate();
-            assertEquals("12000", config.get("context.pack.max.chars", ""));
-            assertTrue(config.isMigratedV8());
-        } finally {
-            config.set("config.migrated.v8", prevV8);
-            config.set("context.pack.max.chars", prevCap);
-            try { config.save(); } catch (Exception ignored) { }
-        }
-    }
-
-    @Test
-    void migratedV8PreservesUserValueBelowDefault() {
-        Config config = new Config();
-        String prevV8 = config.get("config.migrated.v8", "false");
-        String prevCap = config.get("context.pack.max.chars", "100000");
-        config.set("config.migrated.v8", "false");
-        config.set("context.pack.max.chars", "5000");
-        try {
-            config.migrate();
-            assertEquals("5000", config.get("context.pack.max.chars", ""));
-            assertTrue(config.isMigratedV8());
-        } finally {
-            config.set("config.migrated.v8", prevV8);
-            config.set("context.pack.max.chars", prevCap);
-            try { config.save(); } catch (Exception ignored) { }
-        }
-    }
-
-    @Test
-    void migratedV8Idempotent() {
-        Config config = new Config();
-        String prevV8 = config.get("config.migrated.v8", "false");
-        String prevCap = config.get("context.pack.max.chars", "100000");
-        config.set("config.migrated.v8", "false");
-        config.set("context.pack.max.chars", "50000");
-        try {
-            config.migrate();
-            assertEquals("12000", config.get("context.pack.max.chars", ""));
-            config.set("context.pack.max.chars", "8000");
-            config.migrate();
-            assertEquals("8000", config.get("context.pack.max.chars", ""));
-            assertTrue(config.isMigratedV8());
-        } finally {
-            config.set("config.migrated.v8", prevV8);
-            config.set("context.pack.max.chars", prevCap);
-            try { config.save(); } catch (Exception ignored) { }
-        }
+
+
+    @Test
+
+    void migratedV8LowersDefaultCapTo12000() {
+
+        Config config = new Config();
+
+        String prevV8 = config.get("config.migrated.v8", "false");
+        String prevV9 = config.get("config.migrated.v9", "false");
+
+        String prevCap = config.get("context.pack.max.chars", "100000");
+
+        config.set("config.migrated.v8", "false");
+        config.set("config.migrated.v9", "true");
+
+        config.set("context.pack.max.chars", "100000");
+
+        try {
+
+            config.migrate();
+
+            assertEquals("12000", config.get("context.pack.max.chars", ""));
+
+            assertTrue(config.isMigratedV8());
+
+        } finally {
+
+            config.set("config.migrated.v8", prevV8);
+            config.set("config.migrated.v9", prevV9);
+
+            config.set("context.pack.max.chars", prevCap);
+
+            try { config.save(); } catch (Exception ignored) { }
+
+        }
+
+    }
+
+
+
+    @Test
+
+    void migratedV8PreservesUserValueBelowDefault() {
+
+        Config config = new Config();
+
+        String prevV8 = config.get("config.migrated.v8", "false");
+        String prevV9 = config.get("config.migrated.v9", "false");
+
+        String prevCap = config.get("context.pack.max.chars", "100000");
+
+        config.set("config.migrated.v8", "false");
+        config.set("config.migrated.v9", "true");
+
+        config.set("context.pack.max.chars", "5000");
+
+        try {
+
+            config.migrate();
+
+            assertEquals("5000", config.get("context.pack.max.chars", ""));
+
+            assertTrue(config.isMigratedV8());
+
+        } finally {
+
+            config.set("config.migrated.v8", prevV8);
+            config.set("config.migrated.v9", prevV9);
+
+            config.set("context.pack.max.chars", prevCap);
+
+            try { config.save(); } catch (Exception ignored) { }
+
+        }
+
+    }
+
+
+
+    @Test
+
+    void migratedV8Idempotent() {
+
+        Config config = new Config();
+
+        String prevV8 = config.get("config.migrated.v8", "false");
+        String prevV9 = config.get("config.migrated.v9", "false");
+
+        String prevCap = config.get("context.pack.max.chars", "100000");
+
+        config.set("config.migrated.v8", "false");
+        config.set("config.migrated.v9", "true");
+
+        config.set("context.pack.max.chars", "50000");
+
+        try {
+
+            config.migrate();
+
+            assertEquals("12000", config.get("context.pack.max.chars", ""));
+
+            config.set("context.pack.max.chars", "8000");
+
+            config.migrate();
+
+            assertEquals("8000", config.get("context.pack.max.chars", ""));
+
+            assertTrue(config.isMigratedV8());
+
+        } finally {
+
+            config.set("config.migrated.v8", prevV8);
+            config.set("config.migrated.v9", prevV9);
+
+            config.set("context.pack.max.chars", prevCap);
+
+            try { config.save(); } catch (Exception ignored) { }
+
+        }
+
+    }
+
+    @Test
+    void migratedV9PromotesLegacyCoupledKeys() {
+        Config config = new Config();
+        String prevV9 = config.get("config.migrated.v9", "false");
+        String prevCtx = config.get("context.pack.max.chars", "");
+        String prevOut = config.get("ps.output.limit_chars", "");
+        String prevGen = config.get("timeout.generation_ms", "");
+        config.set("config.migrated.v9", "false");
+        config.set("context.pack.max.chars", "12000");
+        config.set("ps.output.limit_chars", "60000");
+        config.set("timeout.generation_ms", "180000");
+        try {
+            config.migrate();
+            assertEquals("60000", config.get("context.pack.max.chars", ""));
+            assertEquals("50000", config.get("ps.output.limit_chars", ""));
+            assertEquals("600000", config.get("timeout.generation_ms", ""));
+            assertTrue(config.isMigratedV9());
+        } finally {
+            config.set("config.migrated.v9", prevV9);
+            config.set("context.pack.max.chars", prevCtx);
+            config.set("ps.output.limit_chars", prevOut);
+            config.set("timeout.generation_ms", prevGen);
+            try { config.save(); } catch (Exception ignored) { }
+        }
+    }
+
+    @Test
+    void migratedV9IdempotentAndPreservesLaterOverride() {
+        Config config = new Config();
+        String prevV9 = config.get("config.migrated.v9", "false");
+        String prevCtx = config.get("context.pack.max.chars", "");
+        String prevOut = config.get("ps.output.limit_chars", "");
+        String prevGen = config.get("timeout.generation_ms", "");
+        config.set("config.migrated.v9", "false");
+        config.set("context.pack.max.chars", "12000");
+        config.set("ps.output.limit_chars", "60000");
+        config.set("timeout.generation_ms", "180000");
+        try {
+            config.migrate();
+            assertEquals("60000", config.get("context.pack.max.chars", ""));
+            assertTrue(config.isMigratedV9());
+            config.set("context.pack.max.chars", "70000");
+            config.migrate();
+            assertEquals("70000", config.get("context.pack.max.chars", ""));
+        } finally {
+            config.set("config.migrated.v9", prevV9);
+            config.set("context.pack.max.chars", prevCtx);
+            config.set("ps.output.limit_chars", prevOut);
+            config.set("timeout.generation_ms", prevGen);
+            try { config.save(); } catch (Exception ignored) { }
+        }
+    }
+
+    @Test
+    void migratedV9AppliesWhenV8AlreadyTrue() {
+        Config config = new Config();
+        String prevV8 = config.get("config.migrated.v8", "false");
+        String prevV9 = config.get("config.migrated.v9", "false");
+        String prevCtx = config.get("context.pack.max.chars", "");
+        String prevOut = config.get("ps.output.limit_chars", "");
+        String prevGen = config.get("timeout.generation_ms", "");
+        config.set("config.migrated.v8", "true");
+        config.set("config.migrated.v9", "false");
+        config.set("context.pack.max.chars", "12000");
+        config.set("ps.output.limit_chars", "60000");
+        config.set("timeout.generation_ms", "180000");
+        try {
+            config.migrate();
+            assertEquals("60000", config.get("context.pack.max.chars", ""));
+            assertEquals("50000", config.get("ps.output.limit_chars", ""));
+            assertEquals("600000", config.get("timeout.generation_ms", ""));
+            assertTrue(config.isMigratedV9());
+        } finally {
+            config.set("config.migrated.v8", prevV8);
+            config.set("config.migrated.v9", prevV9);
+            config.set("context.pack.max.chars", prevCtx);
+            config.set("ps.output.limit_chars", prevOut);
+            config.set("timeout.generation_ms", prevGen);
+            try { config.save(); } catch (Exception ignored) { }
+        }
+    }
+
+    @Test
+    void defaultsContainsMigratedV9FalseAndKeyCount113() {
+        assertEquals("false", Config.DEFAULTS.get("config.migrated.v9"));
+        assertEquals(113, Config.DEFAULTS.size());
+    }
+
+    @Test
+    void attachmentsMaxFilesDefaultIs20AndRejectsZero() {
+        Config config = new Config();
+        String previous = config.get("attachments.max_files", Config.DEFAULTS.get("attachments.max_files"));
+        try {
+            config.set("attachments.max_files", Config.DEFAULTS.get("attachments.max_files"));
+            assertEquals(20, config.getAttachmentsMaxFiles());
+            config.set("attachments.max_files", "0");
+            assertEquals(20, config.getAttachmentsMaxFiles());
+        } finally {
+            config.set("attachments.max_files", previous);
+            try { config.save(); } catch (Exception ignored) { }
+        }
+    }
+
+    @Test
+    void attachmentsMaxSizeMbDefaultIs50AndRejectsZero() {
+        Config config = new Config();
+        String previous = config.get("attachments.max_size_mb", Config.DEFAULTS.get("attachments.max_size_mb"));
+        try {
+            config.set("attachments.max_size_mb", Config.DEFAULTS.get("attachments.max_size_mb"));
+            assertEquals(50, config.getAttachmentsMaxSizeMb());
+            config.set("attachments.max_size_mb", "0");
+            assertEquals(50, config.getAttachmentsMaxSizeMb());
+        } finally {
+            config.set("attachments.max_size_mb", previous);
+            try { config.save(); } catch (Exception ignored) { }
+        }
     }
 }

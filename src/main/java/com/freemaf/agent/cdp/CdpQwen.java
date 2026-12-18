@@ -20,6 +20,8 @@ import java.util.function.Consumer;
 import com.freemaf.agent.AppLogger;
 import com.freemaf.agent.EmergencyStop;
 import com.freemaf.agent.ClipboardService;
+import com.freemaf.agent.AgentConstants;
+import com.freemaf.agent.ContextPackager;
 
 
 
@@ -75,6 +77,9 @@ public final class CdpQwen {
     private static final long EDIT_POLL_MS = 150L;
     private static final long EDIT_COMPOSER_CAP_MS = 5000L;
     private static final long EDIT_RESEND_ACCEPT_CAP_MS = 10000L;
+
+    // S3 single-source send cap (D44, D52); the agent-package leg locks AutomationLoop.MAX_TOTAL.
+    static final int SAFE_CAP = AgentConstants.PROMPT_SAFE_CAP_CHARS;
 
     /** Service-stall regenerate cadence (2.3R12): five minutes of no progress on a retryable state. */
     private static final long SERVICE_STALL_REGEN_INTERVAL_MS = 300_000L;
@@ -615,11 +620,6 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
 
         sleep(300L);
 
-        
-
-final int SAFE_CAP = 20000;
-
-
         String maxLenStr = evaluate("String(((document.querySelector('" + escapeJsSingleQuoted(QwenSelectors.INPUT) + "') || {}).maxLength) || 0)");
 
 
@@ -645,29 +645,21 @@ final int SAFE_CAP = 20000;
 
 
         if (text.length() > effectiveCap) {
-
-
             int origLen = text.length();
-
-
-            int dropped = origLen - effectiveCap;
-
-
+            int reserve = ContextPackager.truncationMarkerTail(origLen).length();
+            int kept = Math.max(0, effectiveCap - reserve);
+            // Degenerate guard: a cap that cannot hold the marker keeps the plain substring.
+            boolean markerFits = kept != 0;
+            if (!markerFits) kept = effectiveCap;
+            int dropped = origLen - kept;
             double pct = (dropped * 100.0) / origLen;
-
-
-            textForSend = text.substring(0, effectiveCap);
-
-
+            textForSend = markerFits
+                    ? text.substring(0, kept) + ContextPackager.truncationMarkerTail(dropped)
+                    : text.substring(0, kept);
             AppLogger.warn("CdpQwen.sendMessage: text truncated to cap=" + effectiveCap
-
-
                     + " (maxLength=" + maxLen + ", original=" + origLen
-
-
-                    + ", dropped=" + dropped + " chars, " + String.format("%.1f", pct) + "% over)");
-
-
+                    + ", kept=" + kept + ", dropped=" + dropped + " chars, "
+                    + String.format("%.1f", pct) + "% over)");
         }
         String safe = escapeJsSingleQuoted(textForSend);
 

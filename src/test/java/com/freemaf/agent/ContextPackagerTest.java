@@ -128,8 +128,8 @@ class ContextPackagerTest {
     }
 
     @Test
-    void defaultMaxCharsIs12000() {
-        assertEquals(12_000, ContextPackager.DEFAULT_MAX_CHARS);
+    void defaultMaxCharsIs60000() {
+        assertEquals(60_000, ContextPackager.DEFAULT_MAX_CHARS);
     }
 
     private static String captureStdout(Runnable r) {
@@ -142,5 +142,71 @@ class ContextPackagerTest {
             System.setOut(orig);
         }
         return baos.toString(StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void wipAtThresholdDeliveredWholeInsideContextBudget() throws Exception {
+        String wip = "W".repeat(AgentConstants.WIP_COMPACTION_THRESHOLD_CHARS);
+        String mem = "M".repeat(62967);
+        String plan = "P".repeat(9565);
+        Files.writeString(tempDir.resolve("WIP.md"), wip);
+        Files.writeString(tempDir.resolve("MEMORY.md"), mem);
+        Files.writeString(tempDir.resolve("PLAN.md"), plan);
+        ContextPackager cp = new ContextPackager(tempDir);
+        String result = cp.buildContext(AgentConstants.CONTEXT_PACK_MAX_CHARS);
+        assertTrue(result.length() <= AgentConstants.CONTEXT_PACK_MAX_CHARS,
+                "result length " + result.length() + " must fit the context budget");
+        assertEquals(wip, section(result, "WIP.md"), "the WIP body must be delivered WHOLE");
+        assertTrue(section(result, "MEMORY.md").startsWith("[...TRUNCATED (dropped head "),
+                "MEMORY must carry a head marker");
+        assertTrue(section(result, "PLAN.md").startsWith(ContextPackager.PLAN_OMIT_MARKER_PREFIX),
+                "PLAN must carry the omit marker");
+    }
+
+    @Test
+    void wipAloneAtThresholdDeliveredWholeWithNoMarker() throws Exception {
+        String wip = "W".repeat(AgentConstants.WIP_COMPACTION_THRESHOLD_CHARS);
+        Files.writeString(tempDir.resolve("WIP.md"), wip);
+        Files.writeString(tempDir.resolve("MEMORY.md"), "");
+        Files.writeString(tempDir.resolve("PLAN.md"), "");
+        ContextPackager cp = new ContextPackager(tempDir);
+        String result = cp.buildContext(AgentConstants.CONTEXT_PACK_MAX_CHARS);
+        assertEquals(wip, section(result, "WIP.md"));
+        assertFalse(result.contains("TRUNCATED"), "no truncation marker at all");
+        assertFalse(result.contains("omitted"), "no omit marker at all");
+        assertTrue(result.length() <= AgentConstants.CONTEXT_PACK_MAX_CHARS);
+    }
+
+    @Test
+    void droppedCountsInsideMarkersMatchMeasuredDifferences() throws Exception {
+        String mem = "M".repeat(62967);
+        String plan = "P".repeat(9565);
+        Files.writeString(tempDir.resolve("WIP.md"), "W".repeat(AgentConstants.WIP_COMPACTION_THRESHOLD_CHARS));
+        Files.writeString(tempDir.resolve("MEMORY.md"), mem);
+        Files.writeString(tempDir.resolve("PLAN.md"), plan);
+        ContextPackager cp = new ContextPackager(tempDir);
+        String result = cp.buildContext(AgentConstants.CONTEXT_PACK_MAX_CHARS);
+        String head = "[...TRUNCATED (dropped head ";
+        String tail = " chars)...]";
+        String memSection = section(result, "MEMORY.md");
+        int a = memSection.indexOf(head);
+        int b = memSection.indexOf(tail, a);
+        assertTrue(a == 0 && b > a, "MEMORY section must start with the head marker");
+        int dropped = Integer.parseInt(memSection.substring(a + head.length(), b));
+        int markerLen = b + tail.length();
+        int keptLen = memSection.length() - markerLen;
+        assertEquals(mem.length() - keptLen, dropped, "dropped count must equal the measured difference");
+        assertEquals(mem.substring(dropped), memSection.substring(markerLen), "the kept tail must be verbatim");
+        assertTrue(section(result, "PLAN.md").contains("(" + plan.length() + " chars > remaining "),
+                "the PLAN marker must report the measured original length");
+    }
+
+    private static String section(String result, String name) {
+        String sep = System.lineSeparator();
+        String header = "=== " + name + " ===" + sep;
+        int start = result.indexOf(header) + header.length();
+        int end = result.indexOf(sep + "=== ", start);
+        if (end < 0) end = result.length() - sep.length();
+        return result.substring(start, end);
     }
 }

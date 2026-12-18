@@ -183,7 +183,7 @@ DEFAULTS.put("config.migrated.v5", "false");
 
         DEFAULTS.put("speed.mode", "INSTANT");
 
-        DEFAULTS.put("ps.output.limit_chars", "60000");
+        DEFAULTS.put("ps.output.limit_chars", String.valueOf(AgentConstants.PS_OUTPUT_LIMIT_CHARS));
         DEFAULTS.put("watchdog.script.timeout.seconds", "1800");
         DEFAULTS.put("watchdog.script.check.interval.ms", "1000");
         DEFAULTS.put("watchdog.script.warn.threshold.seconds", "1200");
@@ -210,9 +210,10 @@ DEFAULTS.put("config.migrated.v5", "false");
         DEFAULTS.put("cdp.enabled", "true");
         DEFAULTS.put("config.migrated.v7", "false");
         DEFAULTS.put("config.migrated.v8", "false");
+        DEFAULTS.put("config.migrated.v9", "false");
         DEFAULTS.put("cdp.executor.tabId", "");
         DEFAULTS.put("cdp.reviewer.tabId", "");
-        DEFAULTS.put("context.pack.max.chars", "12000");
+        DEFAULTS.put("context.pack.max.chars", String.valueOf(AgentConstants.CONTEXT_PACK_MAX_CHARS));
         DEFAULTS.put("history.max.files.per.subfolder", "100");
 
     }
@@ -406,6 +407,21 @@ DEFAULTS.put("config.migrated.v5", "false");
                 AppLogger.info("Config: schema migration v8 applied (context.pack.max.chars preserved at " + capV8 + ", below new default)");
             }
             props.setProperty("config.migrated.v8", "true");
+            changed = true;
+        }
+
+        // Schema migration v9 (S3): promote the coupled budget keys once to the derived values.
+        if (!isMigratedV9()) {
+            String oldCtx = props.getProperty("context.pack.max.chars", "");
+            String oldOut = props.getProperty("ps.output.limit_chars", "");
+            String oldGen = props.getProperty("timeout.generation_ms", "");
+            props.setProperty("context.pack.max.chars", String.valueOf(AgentConstants.CONTEXT_PACK_MAX_CHARS));
+            props.setProperty("ps.output.limit_chars", String.valueOf(AgentConstants.PS_OUTPUT_LIMIT_CHARS));
+            props.setProperty("timeout.generation_ms", String.valueOf(AgentConstants.GENERATION_TIMEOUT_MS));
+            AppLogger.info("Config: schema migration v9 context.pack.max.chars " + oldCtx + " -> " + AgentConstants.CONTEXT_PACK_MAX_CHARS);
+            AppLogger.info("Config: schema migration v9 ps.output.limit_chars " + oldOut + " -> " + AgentConstants.PS_OUTPUT_LIMIT_CHARS);
+            AppLogger.info("Config: schema migration v9 timeout.generation_ms " + oldGen + " -> " + AgentConstants.GENERATION_TIMEOUT_MS);
+            props.setProperty("config.migrated.v9", "true");
             changed = true;
         }
 
@@ -893,6 +909,14 @@ java.util.List<String> obsolete = new java.util.ArrayList<>();
 
     }
 
+    public boolean isMigratedV9() {
+        return "true".equalsIgnoreCase(get("config.migrated.v9", "false"));
+    }
+
+    public void setMigratedV9(boolean value) {
+        props.setProperty("config.migrated.v9", String.valueOf(value));
+    }
+
 
 
     
@@ -953,13 +977,23 @@ java.util.List<String> obsolete = new java.util.ArrayList<>();
     }
 
     public int getContextPackMaxChars() {
-        int v = getInt("context.pack.max.chars", 12000);
-        return v >= 1000 ? v : 12000;
+        int v = getInt("context.pack.max.chars", AgentConstants.CONTEXT_PACK_MAX_CHARS);
+        return v >= 1000 ? v : AgentConstants.CONTEXT_PACK_MAX_CHARS;
     }
 
     public int getHistoryMaxFilesPerSubfolder() {
         int v = getInt("history.max.files.per.subfolder", 100);
         return v >= 1 ? v : 100;
+    }
+
+    public int getAttachmentsMaxFiles() {
+        int v = getInt("attachments.max_files", AgentConstants.ATTACHMENTS_MAX_FILES);
+        return v >= 1 ? v : AgentConstants.ATTACHMENTS_MAX_FILES;
+    }
+
+    public int getAttachmentsMaxSizeMb() {
+        int v = getInt("attachments.max_size_mb", AgentConstants.ATTACHMENTS_MAX_SIZE_MB);
+        return v >= 1 ? v : AgentConstants.ATTACHMENTS_MAX_SIZE_MB;
     }
 
     private void shiftMarkerY(String key, int dyOffset) {

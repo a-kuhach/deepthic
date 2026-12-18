@@ -795,7 +795,9 @@ public final class MainFrame extends JFrame implements WindowRecoveryHandler {
 
         candidate.addAll(files);
 
-        AttachmentValidator.ValidationResult r = AttachmentValidator.validate(candidate);
+        AttachmentValidator.Limits limits = new AttachmentValidator.Limits(
+                config.getAttachmentsMaxFiles(), config.getAttachmentsMaxSizeMb() * 1024L * 1024L);
+        AttachmentValidator.ValidationResult r = AttachmentValidator.validate(candidate, limits);
 
         if (!r.valid()) {
 
