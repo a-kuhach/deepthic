@@ -64,10 +64,16 @@ public final class AutomationLoop implements Runnable {
     private final Object pauseMonitor = new Object();
 
     private volatile boolean awaitingMigrationConfirm = false;
-    private volatile boolean warningInjected = false;
+    private volatile String migratingRole = null;
+    private static final long MIGRATION_POLL_MS = 150L;
+    private static final long MIGRATION_STATE_CAP_MS = 10000L;
+    private volatile int lastWarnedGeneration = 0;
+    private volatile int pendingWarningGeneration = 0;
     private volatile boolean warningPrependPending = false;
     private volatile Prompt lastUnservedPrompt = null;
     private volatile boolean awaitingNewProfile = false;
+    private volatile String cooldownTargetNickname = "";
+    private volatile long cooldownTargetClosedAtMs = 0L;
     private volatile String pendingPauseOutput = null;
     private volatile boolean terminating = false;
     private volatile java.util.function.Supplier<AutomationLoop> currentLoopSupplier = null;
@@ -205,7 +211,6 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
                 config.setLastReviewerTitle("");
 
-                config.setExecutorMessageCount(0L);
                 config.setShiftActiveForHwnd(w.hwndValue(), true);
                 d = new SessionDetector.SessionDecision(SessionDetector.Decision.OPEN_NEW_CHAT, w, w, null, null);
                                 debug("bootstrap: OPEN_NEW_CHAT hwnd=" + Pointer.nativeValue(executorHwnd));
@@ -268,7 +273,6 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
                 promptQueue.add(Prompt.user(d.recoveryMessage(), List.of()));
 
-                config.setExecutorMessageCount(0L);
                 config.setShiftActiveForHwnd(w.hwndValue(), true);
                 d = new SessionDetector.SessionDecision(SessionDetector.Decision.RECOVER_NEW_EXECUTOR, w, w, null, d.recoveryMessage());
                                 debug("bootstrap: RECOVER_NEW_EXECUTOR hwnd=" + Pointer.nativeValue(executorHwnd));
@@ -329,6 +333,8 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
         }
 
         paused = false;
+        cooldownTargetNickname = "";
+        cooldownTargetClosedAtMs = 0L;
 
         String role = activeReviewerRole != null ? activeReviewerRole : "EXECUTOR";
 
@@ -355,15 +361,26 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
         return awaitingNewProfile;
     }
 
+    public String cooldownTargetNickname() {
+        if (!paused) return "";
+        return cooldownTargetNickname;
+    }
+
+    public long cooldownRemainingMs() {
+        if (!paused || cooldownTargetNickname.isEmpty()) return 0L;
+        return AccountCooldown.remainingMs(cooldownTargetClosedAtMs, System.currentTimeMillis());
+    }
+
     /**
      * Step 2.3R10.2: reset ALL migration state BEFORE the first prompt on a NEW executor profile,
      * so the frozen 100-message warning cannot leak into the new session. The last unserved prompt
      * is re-queued exactly once; the reviewer routing is untouched.
      */
     public void resetMigrationStateForNewProfile() {
-        config.setExecutorMessageCount(0L);
-        warningInjected = false;
+        lastWarnedGeneration = 0;
+        pendingWarningGeneration = 0;
         awaitingMigrationConfirm = false;
+        migratingRole = null;
         warningPrependPending = false;
         executorContextRequired = true;
         qwenSession.setAwaitingMigrationConfirm(false);
@@ -387,12 +404,13 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
      * The frozen counter engine itself is untouched; only its stale carry-over is cleared.
      */
     void resetMigrationStateForFreshRun() {
-        config.setExecutorMessageCount(0L);
-        warningInjected = false;
+        lastWarnedGeneration = 0;
+        pendingWarningGeneration = 0;
         awaitingMigrationConfirm = false;
+        migratingRole = null;
         warningPrependPending = false;
         qwenSession.setAwaitingMigrationConfirm(false);
-        AppLogger.info("AutomationLoop: fresh-run migration state reset (counter=0, flags cleared)");
+        AppLogger.info("AutomationLoop: fresh-run migration state reset (flags cleared, per-account quota preserved)");
     }
 
     public void resumeAfterUserInput() {
@@ -408,70 +426,60 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
     public void performSessionMigration(String commitLog) {
         
         if (cdpBootstrap != null) {
-
             try { cdpBootstrap.closeReviewer(); }
-
             catch (Exception cex) { AppLogger.warn("performSessionMigration(CDP): closeReviewer failed: " + cex.getMessage()); }
-
-            int maxRetries = 3;
-
-            long[] backoffMs = { 1000L, 2000L, 4000L };
-
-            Exception last = null;
-
-            for (int attempt = 1; attempt <= maxRetries; attempt++) {
-
-                try {
-
-                    cdpBootstrap.closeExecutor();
-
-                    cdpBootstrap.openExecutor();
-
-                    cdpBootstrap.activateExecutor();
-
-                    last = null;
-
-                    break;
-
-                } catch (Exception cex) {
-
-                    last = cex;
-
-                    AppLogger.warn("performSessionMigration(CDP) attempt " + attempt + "/" + maxRetries + " failed: " + cex.getMessage());
-
-                    if (attempt < maxRetries) {
-
-                        try { Thread.sleep(backoffMs[attempt - 1]); }
-
-                        catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
-
-                    }
-
-                }
-
-            }
-
-            if (last != null) {
-
-                AppLogger.warn("performSessionMigration(CDP) exhausted " + maxRetries + " attempts: " + last.getMessage());
-
-                appendSystem("Session migration failed after " + maxRetries + " attempts: " + last.getMessage());
-
-                statusMarker.setState(StatusMarker.State.PAUSED);
-
+            QwenProfilePool.QwenAccount target = cdpBootstrap.nextExecutorAccount();
+            if (target == null) {
+                pauseForAccountRotation("no executor account distinct from the reviewer account");
                 return;
-
             }
-config.setExecutorMessageCount(0L);
+            if (!cooldownReady(target.closedAtMs())) {
+                pauseForAccountRotation("next account is still cooling down: " + target.nickname(), target);
+                return;
+            }
+            if (!cdpBootstrap.rotateExecutorToNextAccount()) {
+                pauseForAccountRotation("executor position could not be rotated");
+                return;
+            }
+            if (target.closedAtMs() > 0L) {
+                cdpBootstrap.resetAccountQuota(target.nickname());
+            }
+            int maxRetries = 3;
+            Exception last = null;
+            for (int attempt = 1; attempt <= maxRetries; attempt++) {
+                try {
+                    cdpBootstrap.relaunchExecutorOnCurrentProfile();
+                    cdpBootstrap.ensureExecutorTabFresh();
+                    cdpBootstrap.activateExecutor();
+                    last = null;
+                    break;
+                } catch (Exception cex) {
+                    last = cex;
+                    AppLogger.warn("performSessionMigration(CDP) attempt " + attempt + "/" + maxRetries + " failed: " + cex.getMessage());
+                    if (attempt < maxRetries && !awaitExecutorTabState(false)) {
+                        AppLogger.warn("performSessionMigration(CDP): executor tab did not close within the bounded poll");
+                    }
+                }
+            }
+            if (last != null) {
+                AppLogger.warn("performSessionMigration(CDP) exhausted " + maxRetries + " attempts: " + last.getMessage());
+                appendSystem("Session migration failed after " + maxRetries + " attempts: " + last.getMessage());
+                statusMarker.setState(StatusMarker.State.PAUSED);
+                return;
+            }
             StringBuilder initC = new StringBuilder();
             if (commitLog != null && !commitLog.isBlank()) {
-                initC.append("Результат завершающего коммита:").append(System.lineSeparator());
+                initC.append("Result of the closing commit:").append(System.lineSeparator());
                 initC.append(commitLog).append(System.lineSeparator()).append(System.lineSeparator());
             }
-            initC.append("Продолжи работу по WIP.md и MEMORY.md. Контекст передан в пакете.");
+            initC.append("Continue the work from WIP.md and MEMORY.md. The context package follows below.")
+                    .append(System.lineSeparator()).append(System.lineSeparator());
+            initC.append(new ContextPackager().buildContext(config.getContextPackMaxChars()));
             promptQueue.add(Prompt.user(initC.toString(), List.of()));
             awaitingMigrationConfirm = false;
-            warningInjected = false;
+            migratingRole = null;
+            lastWarnedGeneration = 0;
+            pendingWarningGeneration = 0;
             warningPrependPending = false;
             executorContextRequired = true;
             return;
@@ -535,7 +543,6 @@ config.setExecutorMessageCount(0L);
             config.setLastPhase("EXECUTOR");
             config.setLastReviewerHwnd(0);
             config.setLastReviewerTitle("");
-            config.setExecutorMessageCount(0);
             config.setShiftActiveForHwnd(w.hwndValue(), true);
             StringBuilder init = new StringBuilder();
             if (commitLog != null && !commitLog.isBlank()) {
@@ -545,7 +552,9 @@ config.setExecutorMessageCount(0L);
             init.append("Продолжи работу по WIP.md и MEMORY.md. Контекст передан в пакете.");
             promptQueue.add(Prompt.user(init.toString(), List.of()));
             awaitingMigrationConfirm = false;
-            warningInjected = false;
+            migratingRole = null;
+            lastWarnedGeneration = 0;
+            pendingWarningGeneration = 0;
             warningPrependPending = false;
             executorContextRequired = true;
             debug("performSessionMigration: done, new hwnd=" + w.hwndValue());
@@ -557,45 +566,188 @@ config.setExecutorMessageCount(0L);
     }
 
 
-    long touchExecutorCounterIfActive() {
 
-        long current = config.getExecutorMessageCount();
 
-        if (activeReviewerRole != null) return current;
-
-        long next = current + 1;
-
-        config.setExecutorMessageCount(next);
-
-        return next;
-
+    /**
+     * Step 2.4.4 (R2-G): warnings precede the sends that become generations 28, 29 and 30 of the
+     * ACTIVE instance account. The marker is per generation, so all three warnings can fire in one
+     * session; delivery-only idempotency is kept through applyMigrationWarningDelivery.
+     */
+    String injectMigrationWarningIfNeeded(String prompt) {
+        warningPrependPending = false;
+        pendingWarningGeneration = 0;
+        if (awaitingMigrationConfirm) return prompt;
+        if (cdpBootstrap == null) return prompt;
+        int nextGeneration = nextGenerationNumber();
+        GenerationBudget.Warning warning = GenerationBudget.warningFor(nextGeneration);
+        if (warning == GenerationBudget.Warning.NONE) return prompt;
+        if (lastWarnedGeneration >= nextGeneration) return prompt;
+        String warn = migrationWarningText(warning);
+        warningPrependPending = true;
+        pendingWarningGeneration = nextGeneration;
+        debug("injected migration warning (generation=" + nextGeneration
+                + ", reviewer=" + (activeReviewerRole != null) + ")");
+        return warn + System.lineSeparator() + System.lineSeparator() + prompt;
     }
 
+    /** Generations consumed by the ACTIVE instance account plus one; 1 when the pool is absent. */
+    int nextGenerationNumber() {
+        if (cdpBootstrap == null) return 1;
+        return cdpBootstrap.generations(activeReviewerRole != null) + 1;
+    }
 
+    /**
+     * DECLARED INTERIM (step 2.4.7): always-ready cooldown seam. Step 2.5.2 replaces this body with
+     * AccountCooldown.ready(closedAtMs, now) so ONLY the next account is consulted (D18, R2-J).
+     */
+    boolean cooldownReady(long closedAtMs) {
+        return AccountCooldown.ready(closedAtMs, System.currentTimeMillis());
+    }
 
+    /** Bounded state poll replacing the fixed 1000/2000/4000 ms migration backoff sleeps. */
+    private boolean awaitExecutorTabState(boolean wantOpen) {
+        long deadline = System.currentTimeMillis() + MIGRATION_STATE_CAP_MS;
+        while (System.currentTimeMillis() < deadline) {
+            if (cdpBootstrap.isExecutorTabOpen() == wantOpen) return true;
+            try { Thread.sleep(MIGRATION_POLL_MS); }
+            catch (InterruptedException ie) { Thread.currentThread().interrupt(); return false; }
+        }
+        return cdpBootstrap.isExecutorTabOpen() == wantOpen;
+    }
 
-    String injectMigrationWarningIfNeeded(String prompt) {
+    /**
+     * D59 (O2): with only two accounts the reviewer occupies the only other account, so no distinct
+     * executor target exists and the rotation resolves to the pause plus the add-account route.
+     */
+    void pauseForAccountRotation(String reason) {
+        cooldownTargetNickname = "";
+        cooldownTargetClosedAtMs = 0L;
+        pauseForAccountRotation(reason, null);
+    }
 
+    void pauseForAccountRotation(String reason, QwenProfilePool.QwenAccount coolingTarget) {
+        if (coolingTarget != null) {
+            String nick = coolingTarget.nickname();
+            cooldownTargetNickname = nick == null ? "" : nick;
+            cooldownTargetClosedAtMs = coolingTarget.closedAtMs();
+        }
+        AppLogger.warn("AutomationLoop: account rotation paused: " + reason);
+        chatConsole.appendSystem("Account rotation required: " + reason
+                + ". Press Play to add one more Qwen account.");
+        awaitingNewProfile = true;
+        paused = true;
+        statusMarker.setState(StatusMarker.State.PAUSED);
+        synchronized (pauseMonitor) { pauseMonitor.notifyAll(); }
+    }
+
+    /**
+     * D31 reviewer migration: closes ONLY the reviewer tab and instance, rotates the reviewer position,
+     * reopens only the migrating role tab and queues the unfinished-review summary plus handoff.
+     * The executor instance is untouched and receives nothing during this migration.
+     */
+    void performReviewerMigration(String role) {
+        if (cdpBootstrap == null) {
+            AppLogger.warn("reviewer migration requires the CDP topology; role=" + role);
+            return;
+        }
+        QwenProfilePool.QwenAccount nextReviewer = cdpBootstrap.nextReviewerAccount();
+        if (nextReviewer != null && !cooldownReady(nextReviewer.closedAtMs())) {
+            pauseForAccountRotation("next account is still cooling down: " + nextReviewer.nickname(), nextReviewer);
+            return;
+        }
+        if (!cdpBootstrap.rotateReviewerToNextAccount()) {
+            pauseForAccountRotation("no reviewer account distinct from the executor account");
+            return;
+        }
+        try {
+            cdpBootstrap.relaunchReviewerOnCurrentProfile();
+            cdpBootstrap.openReviewer();
+            cdpBootstrap.activateReviewer();
+        } catch (Exception e) {
+            AppLogger.warn("reviewer migration failed: " + e.getMessage());
+            appendSystem("Reviewer migration failed: " + e.getMessage());
+            paused = true;
+            statusMarker.setState(StatusMarker.State.PAUSED);
+            synchronized (pauseMonitor) { pauseMonitor.notifyAll(); }
+            return;
+        }
+        reviewerHwnd = null;
+        activeReviewerRole = role;
+        pendingReviewerRole = null;
+        awaitingMigrationConfirm = false;
+        migratingRole = null;
+        lastWarnedGeneration = 0;
+        pendingWarningGeneration = 0;
         warningPrependPending = false;
+        promptQueue.add(reviewerHandoffPayload(role));
+    }
 
-        if (activeReviewerRole != null) return prompt;
+    /** D31 payload: unfinished-review summary plus handoff, ASCII English, with the context package. */
+    String reviewerHandoffPayload(String role) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(SystemInstructionProvider.getMinimalFormatRules()).append(System.lineSeparator()).append(System.lineSeparator());
+        sb.append(SystemInstructionProvider.getReviewerRules(role)).append(System.lineSeparator()).append(System.lineSeparator());
+        sb.append("### ROLE_TO_ACT: ").append(role).append(System.lineSeparator());
+        sb.append("REVIEWER SESSION MIGRATION: the previous reviewer account reached its budget.").append(System.lineSeparator());
+        sb.append("UNFINISHED REVIEW SUMMARY: the review was interrupted before a verdict was issued;").append(System.lineSeparator());
+        sb.append("no verdict from the previous session is valid.").append(System.lineSeparator());
+        sb.append("HANDOFF: restart the review from the current project state. Read agent/project/WIP.md").append(System.lineSeparator());
+        sb.append("and agent/project/PLAN.md, then re-evaluate the work and issue your verdict.")
+                .append(System.lineSeparator()).append(System.lineSeparator());
+        sb.append(new ContextPackager().buildContext(config.getContextPackMaxChars()));
+        return sb.toString();
+    }
 
-        if (awaitingMigrationConfirm) return prompt;
+    /**
+     * D26 and TASK section 3: a dropped session resumes in place when MORE than ten generations remain
+     * and migrates immediately at ten or fewer. The boundary itself lives in GenerationBudget.
+     */
+    void handleDroppedSession(String reason) {
+        int remaining = GenerationBudget.remaining(nextGenerationNumber() - 1);
+        AppLogger.warn("AutomationLoop: session dropped, remaining=" + remaining + ": " + reason);
+        if (GenerationBudget.resumeInPlaceAllowed(remaining)) {
+            chatConsole.appendSystem("Session dropped; resuming in place (" + remaining + " generations remain).");
+            executorContextRequired = false;
+            promptQueue.addDirect(droppedSessionResumePrompt());
+            statusMarker.setState(StatusMarker.State.WORKING);
+            return;
+        }
+        chatConsole.appendSystem("Session dropped with " + remaining + " generations left; migrating now.");
+        performSessionMigration(null);
+    }
 
-        if (config.getExecutorMessageCount() < 100
+    /** Structural drop probe: the active role tab is gone, or the probe cannot reach the session. */
+    boolean isSessionDropped() {
+        if (cdpBootstrap == null) return false;
+        try {
+            return activeReviewerRole != null ? !cdpBootstrap.isReviewerTabOpen() : !cdpBootstrap.isExecutorTabOpen();
+        } catch (Exception e) {
+            return true;
+        }
+    }
 
-                && !Boolean.getBoolean("freemaf.migrationWarn.injectOnRetry")) return prompt;
+    String droppedSessionResumePrompt() {
+        String role = activeReviewerRole != null ? activeReviewerRole : "EXECUTOR";
+        StringBuilder sb = new StringBuilder();
+        sb.append(SystemInstructionProvider.getMinimalFormatRules()).append(System.lineSeparator()).append(System.lineSeparator());
+        sb.append("### ROLE_TO_ACT: ").append(role).append(System.lineSeparator());
+        sb.append("The previous session was dropped before an answer arrived.").append(System.lineSeparator());
+        sb.append("Repeat your last action in ONE fenced PowerShell block. Do not restart the task.");
+        return sb.toString();
+    }
 
-        if (warningInjected) return prompt;
-
-        String warn = "Счётчик сообщений Executor достиг 100. Пора начинать миграцию в новую сессию: подготовь WIP.md, отправь PS-скрипт с одной строкой: Write-Output \"AGENT_SESSION_MIGRATE_START: <текст>\", затем дождись лога и отправь ТОЛЬКО строку маркера: AGENT_SESSION_MIGRATE_CONFIRM: <текст> без скрипта и без обёртки.";
-
-        warningPrependPending = true;
-
-        debug("injected migration warning (counter=" + config.getExecutorMessageCount() + ")");
-
-        return warn + System.lineSeparator() + System.lineSeparator() + prompt;
-
+    /** The three ASCII warning texts of the 28 / 29 / 30 schedule (D7, D43, D48). */
+    static String migrationWarningText(GenerationBudget.Warning warning) {
+        if (warning == GenerationBudget.Warning.THREE_LEFT) {
+            return "MIGRATION WARNING: 3 generations remain on this account."
+                    + " Prepare WIP.md now and plan the session handoff.";
+        }
+        if (warning == GenerationBudget.Warning.TWO_LEFT) {
+            return "MIGRATION WARNING: 2 generations remain on this account."
+                    + " Finish the current work and update WIP.md and MEMORY.md.";
+        }
+        return "MIGRATION WARNING: this is the LAST generation on this account."
+                + " Your next message MUST be the final migration result.";
     }
 
 
@@ -605,62 +757,104 @@ config.setExecutorMessageCount(0L);
 
 
     void recognizeMigrationStart(List<MarkerEvent> events, String responseRole) {
-
         boolean startEvent = events.stream().anyMatch(ev -> ev.type() == MarkerType.AGENT_SESSION_MIGRATE_START);
-
         if (!startEvent) return;
-
-        if ("EXECUTOR".equals(responseRole)) {
-
+        if ("EXECUTOR".equals(responseRole) || "JUDGE".equals(responseRole) || "CODE_REVIEWER".equals(responseRole)) {
             awaitingMigrationConfirm = true;
-
-            debug("AGENT_SESSION_MIGRATE_START recognized, awaiting CONFIRM");
-
+            migratingRole = responseRole;
+            debug("AGENT_SESSION_MIGRATE_START recognized for role [" + responseRole + "], awaiting CONFIRM");
         } else {
-
-            AppLogger.warn("AGENT_SESSION_MIGRATE_START from non-EXECUTOR role [" + responseRole + "], ignored");
-
+            AppLogger.warn("AGENT_SESSION_MIGRATE_START from non-migrating role [" + responseRole + "], ignored");
         }
+    }
 
+    void reRequestMigrationConfirm(String reason) {
+        if (GenerationBudget.forceCloseRequired(nextGenerationNumber() - 1)) {
+            debug("awaiting CONFIRM: generation budget exhausted (" + reason + "), force-closing");
+            awaitingMigrationConfirm = false;
+            migratingRole = null;
+            forceCloseActiveSession("CONFIRM exchange reached the generation budget: " + reason);
+            return;
+        }
+        debug("awaitingMigrationConfirm: " + reason + ", re-requesting");
+        StringBuilder nag = new StringBuilder();
+        String nagRole = migratingRole == null ? "EXECUTOR" : migratingRole;
+        String preamble = SystemInstructionProvider.getMinimalFormatRules() + System.lineSeparator() + System.lineSeparator() + "### ROLE_TO_ACT: " + nagRole;
+        nag.append(preamble).append(System.lineSeparator());
+        nag.append("You are in the session-migration CONFIRM wait state.").append(System.lineSeparator());
+        nag.append("Reply with exactly ONE fenced PowerShell block containing exactly one line:").append(System.lineSeparator());
+        nag.append("Write-Output \"AGENT_SESSION_MIGRATE_CONFIRM: <short text>\"").append(System.lineSeparator());
+        nag.append("Nothing before or after the block. No USER_MSG and no AGENT_PAUSE.").append(System.lineSeparator());
+        nag.append("Without a fenced block the answer cannot be copied and is rejected.").append(System.lineSeparator());
+        promptQueue.addDirect(nag.toString());
     }
 
 
 
 
     /**
-
-     * AUD-54: called by run() only after successful getValidResponse().
-
-     * Sets the idempotency flag ONLY if the current turn actually prepended
-
-     * the migration warning (warningPrependPending was true).
-
-     * success=false is a no-op (used in fixtures and for defensive future
-
-     * call sites). A throw from getValidResponse skips this call entirely,
-
-     * leaving warningInjected unset so the next iteration re-prepends.
-
+     * AUD-54 delivery-only idempotency, re-derived for the 28/29/30 schedule: the marker advances
+     * ONLY when the turn that actually prepended a warning was delivered. A throw skips this call,
+     * leaving the marker unchanged so the next iteration re-prepends the same warning.
      */
-
     void applyMigrationWarningDelivery(boolean success) {
-
         if (success && warningPrependPending) {
-
-            warningInjected = true;
-
+            lastWarnedGeneration = pendingWarningGeneration;
         }
-
     }
 
 
 
     boolean isAwaitingMigrationConfirm() { return awaitingMigrationConfirm; }
+    String migratingRole() { return migratingRole; }
 
 
 
 
-    boolean isWarningInjected() { return warningInjected; }
+    boolean isWarningInjected() { return lastWarnedGeneration > 0; }
+
+    /**
+     * Step 2.4.4 (R2-G, D43, D48): a format-invalid response inside the ban zone is answered with
+     * exactly ONE rejection-plus-reminder prompt, which consumes a generation on its next send.
+     * At the budget end the session is routed to the force-close seam instead of sending again.
+     */
+    void handleMigrationZoneRejected(MigrationZoneRejectedException mz) {
+        boolean reviewer = activeReviewerRole != null;
+        int used = 0;
+        if (cdpBootstrap != null) used = cdpBootstrap.generations(reviewer);
+        AppLogger.warn("AutomationLoop: migration-zone rejection at generation " + used
+                + " reviewer=" + reviewer + ": " + mz.getMessage());
+        if (GenerationBudget.forceCloseRequired(used)) {
+            forceCloseActiveSession("generation budget exhausted after an invalid response");
+            return;
+        }
+        StringBuilder rejection = new StringBuilder();
+        rejection.append("Your last response was REJECTED for a format-rule violation.")
+                .append(System.lineSeparator());
+        rejection.append("Regeneration is forbidden in the migration zone; send a NEW corrected message.")
+                .append(System.lineSeparator());
+        rejection.append(migrationWarningText(GenerationBudget.warningFor(used + 1)));
+        promptQueue.addDirect(rejection.toString());
+    }
+
+    /**
+     * Routing point required by step 2.4.4. DECLARED INTERIM: step 2.4.8 replaces this body with the
+     * real force-close plus a new session carrying WIP and MEMORY context. Until then the run pauses.
+     */
+    void forceCloseActiveSession(String reason) {
+        AppLogger.warn("AutomationLoop: force-close required: " + reason);
+        chatConsole.appendSystem("Session force-close required: " + reason);
+        awaitingMigrationConfirm = false;
+        migratingRole = null;
+        lastWarnedGeneration = 0;
+        pendingWarningGeneration = 0;
+        warningPrependPending = false;
+        if (activeReviewerRole != null) {
+            performReviewerMigration(activeReviewerRole);
+            return;
+        }
+        performSessionMigration(null);
+    }
 
     boolean isWarningPrependPending() { return warningPrependPending; }
 
@@ -1049,6 +1243,9 @@ config.setExecutorMessageCount(0L);
                 prompt = injectMigrationWarningIfNeeded(prompt);
                 qwenSession.setAwaitingMigrationConfirm(awaitingMigrationConfirm);
                 qwenSession.setUseReviewer(activeReviewerRole != null);
+                qwenSession.setNextGenerationNumber(nextGenerationNumber());
+                qwenSession.setRegenerationForbidden(
+                        !GenerationBudget.regenerationAllowed(nextGenerationNumber()));
                 AgentResponse response = qwenSession.getValidResponse(prompt, incomingFiles);
                 applyMigrationWarningDelivery(true);
                 lastUnservedPrompt = null;
@@ -1067,11 +1264,11 @@ config.setExecutorMessageCount(0L);
                     }
                     debug("AGENT_SESSION_MIGRATE_CONFIRM accepted, performing migration");
                     awaitingMigrationConfirm = false;
+                    migratingRole = null;
                     performSessionMigration(null);
                     continue;
                 }
 
-                touchExecutorCounterIfActive();
                 if (response.type() == AgentResponse.Type.USER_CHAT) {
 
                     chatConsole.appendAgent("[" + responseRole + "] " + response.content());
@@ -1232,18 +1429,13 @@ config.setExecutorMessageCount(0L);
                     if (confirmEvent2) {
                         debug("AGENT_SESSION_MIGRATE_CONFIRM recognized in script output, performing migration");
                         awaitingMigrationConfirm = false;
-                        warningInjected = false;
+                        migratingRole = null;
+                        lastWarnedGeneration = 0;
+                        pendingWarningGeneration = 0;
                         performSessionMigration(null);
                         continue;
                     }
-                    debug("awaitingMigrationConfirm: response has no CONFIRM, re-requesting");
-                    StringBuilder nag = new StringBuilder();
-                    nag.append(SystemInstructionProvider.getMinimalFormatRules() + System.lineSeparator() + System.lineSeparator() + "### ROLE_TO_ACT: EXECUTOR").append(System.lineSeparator());
-                    nag.append("Ты в состоянии ожидания подтверждения миграции сессии.").append(System.lineSeparator());
-                    nag.append("Ответь ровно ОДНИМ fenced PowerShell-блоком. Внутри блока — ровно одна строка:").append(System.lineSeparator());
-                    nag.append("Write-Output \"AGENT_SESSION_MIGRATE_CONFIRM: <короткий текст>\"").append(System.lineSeparator());
-                    nag.append("Ничего до блока и после блока. Никаких USER_MSG и AGENT_PAUSE. Без fenced-блока ответ не копируется и не принимается.").append(System.lineSeparator());
-                    promptQueue.addDirect(nag.toString());
+                    reRequestMigrationConfirm("response has no CONFIRM");
                     continue;
                 }
                 MarkerProcessResult mp = MarkerProcessor.process(events, chatConsole, statusMarker);
@@ -1251,10 +1443,12 @@ config.setExecutorMessageCount(0L);
                 recognizeMigrationStart(events, responseRole);
 
                 boolean confirmEvent = events.stream().anyMatch(ev -> ev.type() == MarkerType.AGENT_SESSION_MIGRATE_CONFIRM);
-                if (confirmEvent && config.getExecutorMessageCount() >= 100) {
+                if (confirmEvent && (awaitingMigrationConfirm || GenerationBudget.forceCloseRequired(nextGenerationNumber() - 1))) {
                     debug("AGENT_SESSION_MIGRATE_CONFIRM recognized in script output, performing migration");
-                    warningInjected = false;
+                    lastWarnedGeneration = 0;
+                    pendingWarningGeneration = 0;
                     awaitingMigrationConfirm = false;
+                    migratingRole = null;
                     performSessionMigration(null);
                     continue;
                 }
@@ -1733,7 +1927,9 @@ config.setExecutorMessageCount(0L);
 
                 if (awaitingMigrationConfirm) {
                     followUp = followUp + System.lineSeparator() + System.lineSeparator()
-                            + "После проверки лога отправь ровно ОДИН fenced PowerShell-блок, внутри ровно одна строка: Write-Output \"AGENT_SESSION_MIGRATE_CONFIRM: <короткий текст>\". Ничего до блока и после блока. Никаких USER_MSG и AGENT_PAUSE. Без fenced-блока ответ не копируется и не принимается.";
+                            + "After checking the log, send exactly ONE fenced PowerShell block with exactly one line inside: "
+                            + "Write-Output \"AGENT_SESSION_MIGRATE_CONFIRM: <short text>\". Nothing before or after the block. "
+                            + "No USER_MSG and no AGENT_PAUSE. Without a fenced block the answer cannot be copied and is rejected.";
                 }
                 promptQueue.add(followUp);
 
@@ -1746,6 +1942,9 @@ config.setExecutorMessageCount(0L);
                 } catch (BothModelsExhaustedException bme) {
                     handleBothModelsExhausted(bme);
                     continue;
+                } catch (MigrationZoneRejectedException mz) {
+                    handleMigrationZoneRejected(mz);
+                    continue;
             } catch (IllegalStateException e) {
                 if (terminating) {
                     AppLogger.info("AutomationLoop: terminating, ignoring IllegalStateException: " + e.getMessage());
@@ -1756,14 +1955,11 @@ config.setExecutorMessageCount(0L);
                     return;
                 }
                 if (awaitingMigrationConfirm) {
-                    debug("getValidResponse failed while awaiting CONFIRM: " + e.getMessage() + " - re-requesting");
-                    StringBuilder nag2 = new StringBuilder();
-                    nag2.append(SystemInstructionProvider.getMinimalFormatRules() + System.lineSeparator() + System.lineSeparator() + "### ROLE_TO_ACT: EXECUTOR").append(System.lineSeparator());
-                    nag2.append("Ты в состоянии ожидания подтверждения миграции сессии.").append(System.lineSeparator());
-                    nag2.append("Ответь ровно ОДНИМ fenced PowerShell-блоком. Внутри блока — ровно одна строка:").append(System.lineSeparator());
-                    nag2.append("Write-Output \"AGENT_SESSION_MIGRATE_CONFIRM: <короткий текст>\"").append(System.lineSeparator());
-                    nag2.append("Ничего до блока и после блока. Никаких USER_MSG и AGENT_PAUSE. Без fenced-блока ответ не копируется и не принимается.").append(System.lineSeparator());
-                    promptQueue.addDirect(nag2.toString());
+                    reRequestMigrationConfirm("getValidResponse failed: " + e.getMessage());
+                    continue;
+                }
+                if (isSessionDropped()) {
+                    handleDroppedSession(e.getMessage());
                     continue;
                 }
                 chatConsole.appendSystem("Agent paused: " + e.getMessage());

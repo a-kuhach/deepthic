@@ -18,6 +18,7 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import com.freemaf.agent.cdp.ChromeProcessLauncher.PortBusyException;
 import com.freemaf.agent.cdp.ChromeProcessLauncher.PortOwner;
+import com.freemaf.agent.GenerationBudget;
 
 public final class CdpBootstrap {
 
@@ -782,6 +783,112 @@ public final class CdpBootstrap {
         launchExecutorInstance();
     }
 
+    /**
+     * Step 2.4.7: next executor account distinct from the reviewer account (D59 O2, R2-I). Returns
+     * null when no distinct target exists, which is the cooldown-pause and add-account signal.
+     */
+    public synchronized QwenProfilePool.QwenAccount nextExecutorAccount() {
+        if (activePool == null || activePool.isEmpty()) return null;
+        java.util.List<QwenProfilePool.QwenAccount> all = activePool.accounts();
+        int size = all.size();
+        if (size < 2) return null;
+        int cur = activePool.currentIndex();
+        int rev = activePool.reviewerIndex();
+        QwenProfilePool.QwenAccount revAcc = activePool.reviewerAccount();
+        for (int step = 1; step < size; step++) {
+            int idx = (cur + step) % size;
+            if (idx == rev) continue;
+            QwenProfilePool.QwenAccount acc = all.get(idx);
+            if (revAcc != null && acc.dirName().equals(revAcc.dirName())) continue;
+            return acc;
+        }
+        return null;
+    }
+
+    /** Step 2.4.7: rotate the executor position onto the resolved next account. */
+    public synchronized boolean rotateExecutorToNextAccount() {
+        QwenProfilePool.QwenAccount target = nextExecutorAccount();
+        if (target == null) return false;
+        return activePool.makeCurrent(target.dirName());
+    }
+
+    /**
+     * D59: when a cooled-down account becomes ready and is adopted, its 24 h quota period restarts,
+     * so BOTH per-instance counters and closedAtMs of THAT account are zeroed. The account being
+     * left is never touched: step 2.4.7 preserves its accounting across migration and restart.
+     */
+    public synchronized void resetAccountQuota(String nickname) {
+        if (activePool == null || nickname == null || nickname.isEmpty()) return;
+        activePool.setExecutorGenerations(nickname, 0);
+        activePool.setReviewerGenerations(nickname, 0);
+        activePool.setClosedAt(nickname, 0L);
+        AppLogger.info("CdpBootstrap.resetAccountQuota: " + nickname + " adopted after cooldown; quota period restarted");
+    }
+
+    /** Step 2.4.8: graceful reviewer stop mirroring the executor seam; the executor is never touched. */
+    void stopReviewerForRelaunch() {
+        Instance i = reviewerInstance;
+        if (i == null) return;
+        closeReviewer();
+        stopChromeAndSession(i);
+        releaseLock(i);
+    }
+
+    /**
+     * Step 2.4.8: rotate the reviewer position only (R2-I). Returns false when no third account exists,
+     * which is the cooldown-pause and add-account signal.
+     */
+    public synchronized boolean rotateReviewerToNextAccount() {
+        if (activePool == null || activePool.isEmpty()) return false;
+        return activePool.advanceReviewer();
+    }
+
+    public synchronized QwenProfilePool.QwenAccount nextReviewerAccount() {
+        if (activePool == null || activePool.isEmpty()) return null;
+        java.util.List<QwenProfilePool.QwenAccount> all = activePool.accounts();
+        int size = all.size();
+        if (size < 3) return null;
+        int cur = activePool.currentIndex();
+        int base = activePool.reviewerIndex();
+        if (base < 0 || base >= size) base = cur;
+        for (int step = 1; step <= size; step++) {
+            int idx = (base + step) % size;
+            if (idx != cur) return all.get(idx);
+        }
+        return null;
+    }
+
+    /** Step 2.4.8: relaunch ONLY the reviewer instance on its rotated account; executor tab id unchanged. */
+    public synchronized void relaunchReviewerOnCurrentProfile() throws IOException {
+        if (!productionTopology) {
+            throw new IOException("CdpBootstrap.relaunchReviewer: production topology required");
+        }
+        if (activePool == null) {
+            throw new IOException("CdpBootstrap.relaunchReviewer: no active pool");
+        }
+        activePool.load();
+        QwenProfilePool.QwenAccount revAcc = activePool.reviewerAccount();
+        QwenProfilePool.QwenAccount execAcc = activePool.current();
+        if (revAcc == null || execAcc == null) {
+            throw new IOException("CdpBootstrap.relaunchReviewer: pool reviewer/current account is missing");
+        }
+        if (revAcc.nickname().equals(execAcc.nickname()) || revAcc.dirName().equals(execAcc.dirName())) {
+            throw new IOException("CdpBootstrap.relaunchReviewer: reviewer and executor need different accounts");
+        }
+        Instance i = reviewerInstance;
+        if (i == null || i.profilePath == null) {
+            throw new IOException("CdpBootstrap.relaunchReviewer: reviewer instance is not prepared");
+        }
+        AppLogger.info("CdpBootstrap.relaunchReviewer: port=" + i.port + " oldProfile="
+                + i.profilePath.getFileName() + " newProfile=" + revAcc.dirName());
+        stopReviewerForRelaunch();
+        i.profilePath = activePool.profileDir(revAcc);
+        i.chromeAdopted = false;
+        i.adoptedChromePid = 0L;
+        config.setCdpReviewerTabId("");
+        launchReviewerInstance();
+    }
+
     public CdpQwen executor() {
         Instance i = exec();
         return i == null ? null : i.executor;
@@ -897,10 +1004,67 @@ public final class CdpBootstrap {
         if (activePool == null || activePool.isEmpty()) {
             return "";
         }
-        QwenProfilePool.QwenAccount acc = reviewer ? activePool.nextAccount() : activePool.current();
+        QwenProfilePool.QwenAccount acc = reviewer ? activePool.reviewerAccount() : activePool.current();
         if (acc == null || acc.nickname() == null) {
             return "";
         }
         return acc.nickname();
+    }
+
+    /**
+     * Step 2.4.3 (R2-A): generation accounting per (instance + account). The pool is the single
+     * source of truth; every seam is a safe no-op when the pool is absent (compatibility topology).
+     */
+    public QwenProfilePool activePool() {
+        return activePool;
+    }
+
+    /** Consumed generations of the requested instance account, or 0 when the pool is absent. */
+    public int generations(boolean reviewer) {
+        if (activePool == null || activePool.isEmpty()) return 0;
+        QwenProfilePool.QwenAccount acc = reviewer ? activePool.reviewerAccount() : activePool.current();
+        if (acc == null) return 0;
+        return reviewer ? acc.reviewerGenerations() : acc.executorGenerations();
+    }
+
+    /**
+     * Increment on a successful send or regeneration click, never on receive (D25, R2-B).
+     * The key is resolved from the LIVE account because reconcileIdentity renames it (R2-A).
+     * D59 (user-confirmed O1): closedAtMs is written when the counter of EITHER instance reaches
+     * TOTAL_BUDGET, because the account quota is shared by both models of that account.
+     */
+    public int recordGeneration(boolean reviewer) {
+        if (activePool == null || activePool.isEmpty()) return 0;
+        QwenProfilePool.QwenAccount acc = reviewer ? activePool.reviewerAccount() : activePool.current();
+        if (acc == null) return 0;
+        int next = (reviewer ? acc.reviewerGenerations() : acc.executorGenerations()) + 1;
+        if (reviewer) {
+            activePool.setReviewerGenerations(acc.nickname(), next);
+        } else {
+            activePool.setExecutorGenerations(acc.nickname(), next);
+        }
+        if (next == GenerationBudget.TOTAL_BUDGET) {
+            activePool.setClosedAt(acc.nickname(), System.currentTimeMillis());
+            AppLogger.info("CdpBootstrap.recordGeneration: account " + acc.nickname()
+                    + " closed at generation " + next + " reviewer=" + reviewer);
+        }
+        return next;
+    }
+
+    /** R2-E banner alignment: raise the counter to the phase end, never decrease it. */
+    public void alignPhase(boolean reviewer, int phaseEnd) {
+        if (activePool == null || activePool.isEmpty()) return;
+        QwenProfilePool.QwenAccount acc = reviewer ? activePool.reviewerAccount() : activePool.current();
+        if (acc == null) return;
+        int current = reviewer ? acc.reviewerGenerations() : acc.executorGenerations();
+        int aligned = Math.max(current, phaseEnd);
+        if (aligned == current) return;
+        if (reviewer) {
+            activePool.setReviewerGenerations(acc.nickname(), aligned);
+        } else {
+            activePool.setExecutorGenerations(acc.nickname(), aligned);
+        }
+        AppLogger.info("CdpBootstrap.alignPhase: " + acc.nickname() + " reviewer=" + reviewer
+                + " aligned " + current + " to " + aligned);
     }
 }

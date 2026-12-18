@@ -586,5 +586,150 @@ class CdpBootstrapLifecycleTest {
         assertEquals(0L, pid.getLong(exec));
         verify(cfg, times(1)).setCdpExecutorTabId("");
     }
+
+    @Test
+    void nextExecutorAccountSkipsTheReviewerAccount() throws Exception {
+        CdpBootstrap boot = newRealMethodsMock();
+        QwenProfilePool pool = Mockito.mock(QwenProfilePool.class);
+        QwenProfilePool.QwenAccount a = new QwenProfilePool.QwenAccount("A", "profile-01", 0, 0, 0L);
+        QwenProfilePool.QwenAccount b = new QwenProfilePool.QwenAccount("B", "profile-02", 0, 0, 0L);
+        QwenProfilePool.QwenAccount c = new QwenProfilePool.QwenAccount("C", "profile-03", 0, 0, 0L);
+        Mockito.when(pool.isEmpty()).thenReturn(false);
+        Mockito.when(pool.accounts()).thenReturn(java.util.List.of(a, b, c));
+        Mockito.when(pool.currentIndex()).thenReturn(0);
+        Mockito.when(pool.reviewerIndex()).thenReturn(1);
+        Mockito.when(pool.reviewerAccount()).thenReturn(b);
+        Mockito.when(pool.makeCurrent("profile-03")).thenReturn(true);
+        setField(CdpBootstrap.class, boot, "activePool", pool);
+        assertEquals("C", boot.nextExecutorAccount().nickname());
+        assertTrue(boot.rotateExecutorToNextAccount());
+        verify(pool, times(1)).makeCurrent("profile-03");
+    }
+
+    @Test
+    void nextExecutorAccountIsNullWithOnlyTwoAccounts() throws Exception {
+        CdpBootstrap boot = newRealMethodsMock();
+        QwenProfilePool pool = Mockito.mock(QwenProfilePool.class);
+        QwenProfilePool.QwenAccount a = new QwenProfilePool.QwenAccount("A", "profile-01", 0, 0, 0L);
+        QwenProfilePool.QwenAccount b = new QwenProfilePool.QwenAccount("B", "profile-02", 0, 0, 0L);
+        Mockito.when(pool.isEmpty()).thenReturn(false);
+        Mockito.when(pool.accounts()).thenReturn(java.util.List.of(a, b));
+        Mockito.when(pool.currentIndex()).thenReturn(0);
+        Mockito.when(pool.reviewerIndex()).thenReturn(1);
+        Mockito.when(pool.reviewerAccount()).thenReturn(b);
+        setField(CdpBootstrap.class, boot, "activePool", pool);
+        org.junit.jupiter.api.Assertions.assertNull(boot.nextExecutorAccount());
+        assertFalse(boot.rotateExecutorToNextAccount());
+        verify(pool, never()).makeCurrent(anyString());
+    }
+
+    @Test
+    void resetAccountQuotaZeroesBothCountersAndClosedAt() throws Exception {
+        CdpBootstrap boot = newRealMethodsMock();
+        QwenProfilePool pool = Mockito.mock(QwenProfilePool.class);
+        setField(CdpBootstrap.class, boot, "activePool", pool);
+        boot.resetAccountQuota("Thirty");
+        verify(pool, times(1)).setExecutorGenerations("Thirty", 0);
+        verify(pool, times(1)).setReviewerGenerations("Thirty", 0);
+        verify(pool, times(1)).setClosedAt("Thirty", 0L);
+    }
+
+    @Test
+    void relaunchReviewerStopsGracefullyBeforeLaunchAndKeepsExecutorUntouched() throws Exception {
+        CdpBootstrap boot = newRealMethodsMock();
+        Config cfg = Mockito.mock(Config.class);
+        QwenProfilePool pool = Mockito.mock(QwenProfilePool.class);
+        QwenProfilePool.QwenAccount exec = new QwenProfilePool.QwenAccount("Exec", "profile-01", 0, 0, 0L);
+        QwenProfilePool.QwenAccount rev2 = new QwenProfilePool.QwenAccount("Rev2", "profile-03", 0, 0, 0L);
+        Mockito.when(pool.reviewerAccount()).thenReturn(rev2);
+        Mockito.when(pool.current()).thenReturn(exec);
+        Path execDir = Path.of("agent/cache/_/s248exec");
+        Path oldRevDir = Path.of("agent/cache/_/s248oldrev");
+        Path newRevDir = Path.of("agent/cache/_/s248newrev");
+        Mockito.when(pool.profileDir(rev2)).thenReturn(newRevDir);
+        Class<?> instClass = Class.forName("com.freemaf.agent.cdp.CdpBootstrap$Instance");
+        java.lang.reflect.Constructor<?> ctor = instClass.getDeclaredConstructor(int.class, boolean.class);
+        ctor.setAccessible(true);
+        Object execInst = ctor.newInstance(9301, true);
+        Object revInst = ctor.newInstance(9302, false);
+        setField(instClass, execInst, "profilePath", execDir);
+        setField(instClass, revInst, "profilePath", oldRevDir);
+        setBooleanField(instClass, revInst, "chromeAdopted", true);
+        setLongField(instClass, revInst, "adoptedChromePid", 4242L);
+        setField(CdpBootstrap.class, boot, "config", cfg);
+        setBooleanField(CdpBootstrap.class, boot, "productionTopology", true);
+        setField(CdpBootstrap.class, boot, "activePool", pool);
+        setField(CdpBootstrap.class, boot, "executorInstance", execInst);
+        setField(CdpBootstrap.class, boot, "reviewerInstance", revInst);
+        Mockito.doNothing().when(boot).stopReviewerForRelaunch();
+        Mockito.doNothing().when(boot).launchReviewerInstance();
+        boot.relaunchReviewerOnCurrentProfile();
+        InOrder order = inOrder(boot);
+        order.verify(boot).stopReviewerForRelaunch();
+        order.verify(boot).launchReviewerInstance();
+        Field pp = instClass.getDeclaredField("profilePath");
+        pp.setAccessible(true);
+        assertEquals(newRevDir, pp.get(revInst));
+        assertEquals(execDir, pp.get(execInst));
+        Field adopted = instClass.getDeclaredField("chromeAdopted");
+        adopted.setAccessible(true);
+        assertFalse(adopted.getBoolean(revInst));
+        Field pid = instClass.getDeclaredField("adoptedChromePid");
+        pid.setAccessible(true);
+        assertEquals(0L, pid.getLong(revInst));
+        verify(cfg, times(1)).setCdpReviewerTabId("");
+        verify(cfg, never()).setCdpExecutorTabId(anyString());
+        verify(boot, never()).relaunchExecutorOnCurrentProfile();
+        verify(boot, never()).stopExecutorForRelaunch();
+        verify(boot, never()).launchExecutorInstance();
+    }
+
+    @Test
+    void rotateReviewerToNextAccountSignalsWhenNoThirdAccountExists() throws Exception {
+        CdpBootstrap boot = newRealMethodsMock();
+        QwenProfilePool pool = Mockito.mock(QwenProfilePool.class);
+        Mockito.when(pool.isEmpty()).thenReturn(false);
+        Mockito.when(pool.advanceReviewer()).thenReturn(false);
+        setField(CdpBootstrap.class, boot, "activePool", pool);
+        assertFalse(boot.rotateReviewerToNextAccount());
+        Mockito.when(pool.advanceReviewer()).thenReturn(true);
+        assertTrue(boot.rotateReviewerToNextAccount());
+        verify(pool, times(2)).advanceReviewer();
+        CdpBootstrap bare = newRealMethodsMock();
+        assertFalse(bare.rotateReviewerToNextAccount());
+    }
+
+    @Test
+    void nextReviewerAccountPeeksTheAdvanceTargetWithoutRotating() throws Exception {
+        CdpBootstrap boot = newRealMethodsMock();
+        QwenProfilePool pool = Mockito.mock(QwenProfilePool.class);
+        QwenProfilePool.QwenAccount a = new QwenProfilePool.QwenAccount("A", "profile-01", 0, 0, 0L);
+        QwenProfilePool.QwenAccount b = new QwenProfilePool.QwenAccount("B", "profile-02", 0, 0, 0L);
+        QwenProfilePool.QwenAccount c = new QwenProfilePool.QwenAccount("C", "profile-03", 0, 0, 0L);
+        Mockito.when(pool.isEmpty()).thenReturn(false);
+        Mockito.when(pool.accounts()).thenReturn(java.util.List.of(a, b, c));
+        Mockito.when(pool.currentIndex()).thenReturn(0);
+        Mockito.when(pool.reviewerIndex()).thenReturn(1);
+        setField(CdpBootstrap.class, boot, "activePool", pool);
+        assertEquals("C", boot.nextReviewerAccount().nickname());
+        verify(pool, never()).advanceReviewer();
+        verify(pool, never()).makeCurrent(anyString());
+    }
+
+    @Test
+    void nextReviewerAccountIsNullBelowThreeAccountsOrWithoutPool() throws Exception {
+        CdpBootstrap boot = newRealMethodsMock();
+        QwenProfilePool pool = Mockito.mock(QwenProfilePool.class);
+        QwenProfilePool.QwenAccount a = new QwenProfilePool.QwenAccount("A", "profile-01", 0, 0, 0L);
+        QwenProfilePool.QwenAccount b = new QwenProfilePool.QwenAccount("B", "profile-02", 0, 0, 0L);
+        Mockito.when(pool.isEmpty()).thenReturn(false);
+        Mockito.when(pool.accounts()).thenReturn(java.util.List.of(a, b));
+        Mockito.when(pool.currentIndex()).thenReturn(0);
+        Mockito.when(pool.reviewerIndex()).thenReturn(1);
+        setField(CdpBootstrap.class, boot, "activePool", pool);
+        org.junit.jupiter.api.Assertions.assertNull(boot.nextReviewerAccount());
+        CdpBootstrap bare = newRealMethodsMock();
+        org.junit.jupiter.api.Assertions.assertNull(bare.nextReviewerAccount());
+    }
 }
 

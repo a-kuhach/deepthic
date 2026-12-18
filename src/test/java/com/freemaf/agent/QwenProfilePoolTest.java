@@ -330,4 +330,141 @@ class QwenProfilePoolTest {
             assertNotEquals(exec.dirName(), rev.dirName());
         }
     }
+    @Test
+    void versionOneFileLoadsWithDistinctReviewerAndSavesAsVersionTwo() throws IOException {
+        String legacy = String.join("\n",
+                "{\"schemaVersion\":1,\"currentIndex\":0,\"accounts\":[",
+                "{\"nickname\":\"LegacyA\",\"dirName\":\"profile-01\",\"executorGenerations\":3,\"reviewerGenerations\":5,\"closedAtMs\":111},",
+                "{\"nickname\":\"LegacyB\",\"dirName\":\"profile-02\",\"executorGenerations\":7,\"reviewerGenerations\":9,\"closedAtMs\":222}",
+                "]}");
+        Path state = scratch.resolve("pool.json");
+        Files.writeString(state, legacy);
+        QwenProfilePool pool = new QwenProfilePool(scratch);
+        pool.load();
+        assertEquals(2, pool.accounts().size());
+        assertEquals(0, pool.currentIndex());
+        assertEquals(3, pool.accounts().get(0).executorGenerations());
+        assertEquals(9, pool.accounts().get(1).reviewerGenerations());
+        assertEquals(222L, pool.accounts().get(1).closedAtMs());
+        assertNotEquals(pool.currentIndex(), pool.reviewerIndex());
+        assertEquals("LegacyB", pool.reviewerAccount().nickname());
+        pool.save();
+        String compact = Files.readString(state).replaceAll("\\s+", "");
+        assertTrue(compact.contains("\"schemaVersion\":2"), compact);
+        assertTrue(compact.contains("\"reviewerIndex\":1"), compact);
+    }
+
+    @Test
+    void reviewerAccountDiffersFromCurrentAtSizeTwo() {
+        QwenProfilePool pool = new QwenProfilePool(scratch);
+        pool.load();
+        assertTrue(pool.insertAsNext("Nineteen", "profile-01"));
+        assertTrue(pool.insertAsNext("Twenty", "profile-02"));
+        QwenProfilePool.QwenAccount exec = pool.current();
+        QwenProfilePool.QwenAccount rev = pool.reviewerAccount();
+        assertEquals("Nineteen", exec.nickname());
+        assertEquals("Twenty", rev.nickname());
+        assertNotEquals(exec.dirName(), rev.dirName());
+        assertNotEquals(pool.currentIndex(), pool.reviewerIndex());
+    }
+
+    @Test
+    void advanceReviewerSignalsCooldownAtSizeTwo() {
+        QwenProfilePool pool = new QwenProfilePool(scratch);
+        pool.load();
+        pool.insertAsNext("A", "profile-01");
+        pool.insertAsNext("B", "profile-02");
+        int before = pool.reviewerIndex();
+        assertFalse(pool.advanceReviewer());
+        assertEquals(before, pool.reviewerIndex());
+        assertNotEquals(pool.currentIndex(), pool.reviewerIndex());
+    }
+
+    @Test
+    void advanceReviewerRotatesWithoutMovingExecutor() {
+        for (int size = 3; size <= 6; size++) {
+            QwenProfilePool pool = new QwenProfilePool(scratch.resolve("rev" + size));
+            pool.load();
+            for (int ii = 0; ii < size; ii++) {
+                assertTrue(pool.insertAsNext("Acc" + ii, String.format("profile-%02d", ii + 1)));
+            }
+            int exec = pool.currentIndex();
+            for (int step = 0; step < 2 * size; step++) {
+                assertTrue(pool.advanceReviewer());
+                assertEquals(exec, pool.currentIndex());
+                assertNotEquals(pool.currentIndex(), pool.reviewerIndex());
+                assertNotEquals(pool.current().dirName(), pool.reviewerAccount().dirName());
+            }
+        }
+    }
+
+    @Test
+    void nextReviewerIndexSkipsExecutorAndNeedsThreeAccounts() {
+        assertEquals(-1, QwenProfilePool.nextReviewerIndex(0, 0, 0));
+        assertEquals(-1, QwenProfilePool.nextReviewerIndex(0, 0, 1));
+        assertEquals(-1, QwenProfilePool.nextReviewerIndex(0, 1, 2));
+        for (int size = 3; size <= 8; size++) {
+            for (int exec = 0; exec < size; exec++) {
+                for (int rev = 0; rev < size; rev++) {
+                    int next = QwenProfilePool.nextReviewerIndex(exec, rev, size);
+                    assertTrue(next >= 0 && next < size, "reviewer rotation must stay in range");
+                    assertNotEquals(exec, next, "reviewer must never land on the executor index");
+                }
+            }
+        }
+    }
+
+    @Test
+    void advanceKeepsExecutorAndReviewerIndicesDistinct() {
+        for (int size = 2; size <= 5; size++) {
+            QwenProfilePool pool = new QwenProfilePool(scratch.resolve("adv" + size));
+            pool.load();
+            for (int ii = 0; ii < size; ii++) {
+                assertTrue(pool.insertAsNext("Acc" + ii, String.format("profile-%02d", ii + 1)));
+            }
+            for (int step = 0; step < 2 * size; step++) {
+                pool.advance();
+                assertNotEquals(pool.currentIndex(), pool.reviewerIndex());
+                assertNotEquals(pool.current().dirName(), pool.reviewerAccount().dirName());
+            }
+        }
+    }
+
+    @Test
+    void makeCurrentKeepsExecutorAndReviewerIndicesDistinct() {
+        for (int size = 3; size <= 5; size++) {
+            QwenProfilePool pool = new QwenProfilePool(scratch.resolve("mk" + size));
+            pool.load();
+            for (int ii = 0; ii < size; ii++) {
+                assertTrue(pool.insertAsNext("Acc" + ii, String.format("profile-%02d", ii + 1)));
+            }
+            for (int ii = 0; ii < size; ii++) {
+                assertTrue(pool.makeCurrent(String.format("profile-%02d", ii + 1)));
+                assertNotEquals(pool.currentIndex(), pool.reviewerIndex());
+                assertNotEquals(pool.current().dirName(), pool.reviewerAccount().dirName());
+            }
+        }
+    }
+
+    @Test
+    void roundTripPreservesBothIndicesCountersAndTimestamp() {
+        QwenProfilePool first = new QwenProfilePool(scratch);
+        first.load();
+        first.insertAsNext("A", "profile-01");
+        first.insertAsNext("B", "profile-02");
+        first.insertAsNext("C", "profile-03");
+        assertTrue(first.advanceReviewer());
+        first.setExecutorGenerations("A", 12);
+        first.setReviewerGenerations("B", 21);
+        first.setClosedAt("C", 1767333333333L);
+        first.save();
+        QwenProfilePool second = new QwenProfilePool(scratch);
+        second.load();
+        assertEquals(first.currentIndex(), second.currentIndex());
+        assertEquals(first.reviewerIndex(), second.reviewerIndex());
+        assertEquals(first.reviewerAccount().nickname(), second.reviewerAccount().nickname());
+        assertEquals(12, second.accounts().get(0).executorGenerations());
+        assertEquals(21, second.accounts().get(2).reviewerGenerations());
+        assertEquals(1767333333333L, second.accounts().get(1).closedAtMs());
+    }
 }

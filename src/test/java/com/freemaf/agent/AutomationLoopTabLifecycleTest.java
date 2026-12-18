@@ -138,33 +138,23 @@ class AutomationLoopTabLifecycleTest {
 
 
     @Test
-
-    void performSessionMigrationClosesBothInCdpMode() throws Exception {
-
+    void performSessionMigrationRotatesAndRelaunchesInCdpMode() throws Exception {
         CdpBootstrap bootstrap = Mockito.mock(CdpBootstrap.class);
-
         Config config = Mockito.mock(Config.class);
-
         PromptQueue promptQueue = Mockito.mock(PromptQueue.class);
-
+        QwenProfilePool.QwenAccount target = new QwenProfilePool.QwenAccount("Next", "profile-03", 0, 0, 0L);
+        Mockito.when(bootstrap.nextExecutorAccount()).thenReturn(target);
+        Mockito.when(bootstrap.rotateExecutorToNextAccount()).thenReturn(true);
         AutomationLoop loop = newLoop(bootstrap, config, promptQueue);
-
-
-
         loop.performSessionMigration(null);
-
-
-
         InOrder inOrder = inOrder(bootstrap);
-
         inOrder.verify(bootstrap).closeReviewer();
-
-        inOrder.verify(bootstrap).closeExecutor();
-
-        inOrder.verify(bootstrap).openExecutor();
-
+        inOrder.verify(bootstrap).nextExecutorAccount();
+        inOrder.verify(bootstrap).rotateExecutorToNextAccount();
+        inOrder.verify(bootstrap).relaunchExecutorOnCurrentProfile();
+        inOrder.verify(bootstrap).ensureExecutorTabFresh();
         inOrder.verify(bootstrap).activateExecutor();
-
+        Mockito.verify(bootstrap, Mockito.never()).resetAccountQuota(Mockito.anyString());
     }
 
 
@@ -174,101 +164,53 @@ class AutomationLoopTabLifecycleTest {
 
 
     @Test
-
     void performSessionMigrationRetriesOnFailure() throws Exception {
-
         CdpBootstrap bootstrap = Mockito.mock(CdpBootstrap.class);
-
         Config config = Mockito.mock(Config.class);
-
         PromptQueue promptQueue = Mockito.mock(PromptQueue.class);
-
         StatusMarker statusMarker = Mockito.mock(StatusMarker.class);
-
-
-
-        Mockito.doThrow(new Exception("first fails"))
-
-                .doAnswer(inv -> null)
-
-                .when(bootstrap).openExecutor();
-
-
-
+        QwenProfilePool.QwenAccount target = new QwenProfilePool.QwenAccount("Next", "profile-03", 0, 0, 0L);
+        Mockito.when(bootstrap.nextExecutorAccount()).thenReturn(target);
+        Mockito.when(bootstrap.rotateExecutorToNextAccount()).thenReturn(true);
+        Mockito.doThrow(new java.io.IOException("first fails")).doNothing()
+                .when(bootstrap).relaunchExecutorOnCurrentProfile();
         AutomationLoop loop = newLoopWithStatus(bootstrap, config, promptQueue, statusMarker);
-
-
-
         long t0 = System.currentTimeMillis();
-
         loop.performSessionMigration(null);
-
         long elapsed = System.currentTimeMillis() - t0;
-
-
-
         Mockito.verify(bootstrap, times(1)).closeReviewer();
-
-        Mockito.verify(bootstrap, times(2)).closeExecutor();
-
-        Mockito.verify(bootstrap, times(2)).openExecutor();
-
+        Mockito.verify(bootstrap, times(1)).rotateExecutorToNextAccount();
+        Mockito.verify(bootstrap, times(2)).relaunchExecutorOnCurrentProfile();
+        Mockito.verify(bootstrap, times(1)).ensureExecutorTabFresh();
         Mockito.verify(bootstrap, times(1)).activateExecutor();
-
+        Mockito.verify(bootstrap, Mockito.atLeastOnce()).isExecutorTabOpen();
         Mockito.verify(statusMarker, Mockito.never()).setState(StatusMarker.State.PAUSED);
-
-        // One backoff of 1 s between attempt 1 and 2 (documented cost).
-
-        assert elapsed >= 900L : "expected >=900 ms retry delay, observed " + elapsed;
-
+        assert elapsed < 5000L : "bounded state poll must replace the fixed backoff, observed " + elapsed;
     }
 
 
 
     @Test
-
     void performSessionMigrationPausesAfterExhaustion() throws Exception {
-
         CdpBootstrap bootstrap = Mockito.mock(CdpBootstrap.class);
-
         Config config = Mockito.mock(Config.class);
-
         PromptQueue promptQueue = Mockito.mock(PromptQueue.class);
-
         StatusMarker statusMarker = Mockito.mock(StatusMarker.class);
-
-
-
-        Mockito.doThrow(new Exception("always fails")).when(bootstrap).openExecutor();
-
-
-
+        QwenProfilePool.QwenAccount target = new QwenProfilePool.QwenAccount("Next", "profile-03", 0, 0, 0L);
+        Mockito.when(bootstrap.nextExecutorAccount()).thenReturn(target);
+        Mockito.when(bootstrap.rotateExecutorToNextAccount()).thenReturn(true);
+        Mockito.doThrow(new java.io.IOException("always fails"))
+                .when(bootstrap).relaunchExecutorOnCurrentProfile();
         AutomationLoop loop = newLoopWithStatus(bootstrap, config, promptQueue, statusMarker);
-
-
-
         long t0 = System.currentTimeMillis();
-
         loop.performSessionMigration(null);
-
         long elapsed = System.currentTimeMillis() - t0;
-
-
-
         Mockito.verify(bootstrap, times(1)).closeReviewer();
-
-        Mockito.verify(bootstrap, times(3)).closeExecutor();
-
-        Mockito.verify(bootstrap, times(3)).openExecutor();
-
+        Mockito.verify(bootstrap, times(3)).relaunchExecutorOnCurrentProfile();
+        Mockito.verify(bootstrap, Mockito.never()).ensureExecutorTabFresh();
         Mockito.verify(bootstrap, Mockito.never()).activateExecutor();
-
         Mockito.verify(statusMarker, times(1)).setState(StatusMarker.State.PAUSED);
-
-        // Two backoffs of 1 s + 2 s (documented cost).
-
-        assert elapsed >= 2900L : "expected >=2900 ms retry delay, observed " + elapsed;
-
+        assert elapsed < 10000L : "bounded state polls must replace the fixed backoffs, observed " + elapsed;
     }
 
 }

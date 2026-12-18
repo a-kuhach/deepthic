@@ -10,6 +10,7 @@ import com.freemaf.agent.cdp.CdpAttachException;
 import com.freemaf.agent.cdp.QuotaExceededException;
 import com.freemaf.agent.cdp.BothModelsExhaustedException;
 import com.freemaf.agent.cdp.QwenSelectors;
+import com.freemaf.agent.GenerationBudget;
 
 
 
@@ -75,6 +76,9 @@ public final class QwenSession {
 
     private volatile CdpBootstrap cdpBootstrap;
     private volatile boolean useReviewer = false;
+    private volatile boolean regenerationForbidden = false;
+    private volatile int nextGenerationNumber = 1;
+    private volatile boolean scheduledModelSlotUsed = false;
     private volatile long lastSendTimeMs = 0L;
     private volatile SpeedMode speedMode = SpeedMode.INSTANT;
 
@@ -155,6 +159,25 @@ public final class QwenSession {
 
     public void setAwaitingMigrationConfirm(boolean flag) { this.awaitingMigrationConfirm = flag; }
     public void setUseReviewer(boolean flag) { this.useReviewer = flag; }
+    public void setRegenerationForbidden(boolean flag) { this.regenerationForbidden = flag; }
+    /**
+     * Step 2.4.5 (R2-F): the loop passes the number of the generation this send will become.
+     * A value of 1 means a NEW account session, so the scheduled model slot is released again.
+     */
+    public void setNextGenerationNumber(int value) {
+        this.nextGenerationNumber = value;
+        if (value <= 1) this.scheduledModelSlotUsed = false;
+    }
+
+    /**
+     * Step 2.4.3 / R2-E: the phase end for a quota banner. The model actually in use is authoritative
+     * because the site quota can be exhausted below the framework counter (R5). An unreadable model
+     * falls back to the counter phase. GenerationBudget guarantees the value never decreases.
+     */
+    private int quotaPhaseEnd(String model, int counter) {
+        if (QwenSelectors.MODEL_NAME_QWEN38_MAX.equals(model)) return GenerationBudget.TOTAL_BUDGET;
+        return GenerationBudget.alignToPhaseEnd(counter);
+    }
 
 
 
@@ -402,10 +425,20 @@ public AgentResponse getValidResponse(String prompt, List<File> files) throws Ex
                 }
 
                 if (firstSend) {
+                    if (GenerationBudget.modelSelectionDue(nextGenerationNumber) && !scheduledModelSlotUsed) {
+                        if (!ex.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)) {
+                            throw new IllegalStateException("CDP: scheduled model switch to "
+                                    + QwenSelectors.MODEL_NAME_QWEN38_MAX + " failed before generation "
+                                    + nextGenerationNumber);
+                        }
+                        scheduledModelSlotUsed = true;
+                        AppLogger.info("QwenSession: scheduled model switch before generation " + nextGenerationNumber);
+                    }
 
                     applySpeedModeDelay();
 
                     ex.sendMessage(originalPrompt);
+                    cdpBootstrap.recordGeneration(useReviewer);
 
                     firstSend = false;
 
@@ -419,6 +452,11 @@ String raw;
                     raw = ex.waitForResponse(AgentConstants.GENERATION_TIMEOUT_MS);
 
                 } catch (QuotaExceededException qe) {
+                    String __model0 = "";
+                    try { __model0 = ex.readCurrentModel(); } catch (Exception ignored) { }
+                    int __phaseEnd = quotaPhaseEnd(__model0, cdpBootstrap.generations(useReviewer));
+                    cdpBootstrap.alignPhase(useReviewer, __phaseEnd);
+                    AppLogger.info("QwenSession: quota banner aligns the counter to " + __phaseEnd);
                     String __model = "";
                     try { __model = ex.readCurrentModel(); } catch (Exception ignored) { }
                     if (QwenSelectors.MODEL_NAME_QWEN38_MAX.equals(__model)) {
@@ -437,6 +475,7 @@ String raw;
                         throw new BothModelsExhaustedException("CDP quota fallback: model switch to "
                                 + QwenSelectors.MODEL_NAME_QWEN38_MAX + " failed", accountNickname, qe);
                     }
+                    scheduledModelSlotUsed = true;
                     ex.editResendLastUserMessage();
                     continue;
                 } catch (java.util.concurrent.TimeoutException te) {
@@ -447,6 +486,11 @@ String raw;
                         try {
                             raw = ex.waitForResponse(AgentConstants.GENERATION_TIMEOUT_MS);
                         } catch (QuotaExceededException qe2) {
+                            String __modelE = "";
+                            try { __modelE = ex.readCurrentModel(); } catch (Exception ignored) { }
+                            int __phaseEndE = quotaPhaseEnd(__modelE, cdpBootstrap.generations(useReviewer));
+                            cdpBootstrap.alignPhase(useReviewer, __phaseEndE);
+                            AppLogger.info("QwenSession: quota banner (extension) aligns the counter to " + __phaseEndE);
                             String __model = "";
                             try { __model = ex.readCurrentModel(); } catch (Exception ignored) { }
                             if (QwenSelectors.MODEL_NAME_QWEN38_MAX.equals(__model)) {
@@ -465,6 +509,7 @@ String raw;
                         throw new BothModelsExhaustedException("CDP quota fallback: model switch to "
                                         + QwenSelectors.MODEL_NAME_QWEN38_MAX + " failed", accountNickname, qe2);
                             }
+                            scheduledModelSlotUsed = true;
                             ex.editResendLastUserMessage();
                             continue;
                         } catch (java.util.concurrent.TimeoutException te2) {
@@ -486,6 +531,10 @@ String raw;
                 AgentResponse parsed = tryParse(raw, originalPrompt);
 
                 if (parsed != null) return parsed;
+                if (regenerationForbidden) {
+                    throw new MigrationZoneRejectedException(
+                            "CDP: response format invalid inside the migration ban zone; regeneration is forbidden");
+                }
 
                 regenCount++;
 
@@ -504,6 +553,7 @@ String raw;
                 }
 
                 sleep(1000L);
+                    cdpBootstrap.recordGeneration(useReviewer);
 
             }
 

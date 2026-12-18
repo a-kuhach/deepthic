@@ -113,6 +113,10 @@ public final class MainFrame extends JFrame implements WindowRecoveryHandler {
 
     private final JLabel statusIndicator = new JLabel();
 
+    private final JLabel cooldownLabel = new JLabel();
+    private javax.swing.Timer cooldownTimer;
+    private javax.swing.JButton addAccountButton;
+
 
 
     private final PromptQueue promptQueue = new PromptQueue();
@@ -518,6 +522,16 @@ public final class MainFrame extends JFrame implements WindowRecoveryHandler {
         st.fill = GridBagConstraints.BOTH;
 
         statusRect.add(statusLabel, st);
+        cooldownLabel.setHorizontalAlignment(SwingConstants.CENTER);
+        cooldownLabel.setFont(cooldownLabel.getFont().deriveFont(10f));
+        cooldownLabel.setForeground(new Color(255, 165, 0));
+        cooldownLabel.setVisible(false);
+        GridBagConstraints cd = new GridBagConstraints();
+        cd.gridx = 0; cd.gridy = 1;
+        cd.anchor = GridBagConstraints.SOUTH;
+        cd.insets = new Insets(0, 0, 2, 0);
+        statusRect.add(cooldownLabel, cd);
+        cooldownTimer = new javax.swing.Timer(1000, e -> refreshCooldownUi());
 
         statusRect.setPreferredSize(new Dimension(STATUS_RECT_WIDTH_PX, AgentConstants.ROW1_BUTTON_MIN_HEIGHT_PX));
 
@@ -529,10 +543,6 @@ public final class MainFrame extends JFrame implements WindowRecoveryHandler {
 
         JButton fontUp = new JButton("A+");
 
-        JButton speedButton = new JButton();
-
-        updateSpeedButtonText(speedButton);
-
         startButton = createTwoLineButton(StartButtonGlyph.glyph(currentState, false), "Shift+F12");
 
         JButton restartButton = new JButton("Restart Plan");
@@ -540,10 +550,12 @@ public final class MainFrame extends JFrame implements WindowRecoveryHandler {
         JButton calibrationButton = new JButton("Reconnect");
 
         JButton clearChatButton = new JButton("Clear Chat");
+        addAccountButton = new JButton("Add Account");
+        addAccountButton.setVisible(false);
 
 
 
-        JButton[] buttons = {fontDown, fontUp, speedButton, startButton, restartButton, calibrationButton, clearChatButton};
+        JButton[] buttons = {fontDown, fontUp, startButton, restartButton, calibrationButton, clearChatButton, addAccountButton};
 
         int btnHeight = AgentConstants.ROW1_BUTTON_MIN_HEIGHT_PX;
 
@@ -598,29 +610,11 @@ public final class MainFrame extends JFrame implements WindowRecoveryHandler {
         calibrationButton.addActionListener(e -> reconnectAction());
 
         clearChatButton.addActionListener(e -> clearChatAction());
+        addAccountButton.addActionListener(e -> offerCooldownAddAccount());
 
         fontDown.addActionListener(e -> adjustFont(-1));
 
         fontUp.addActionListener(e -> adjustFont(+1));
-
-        speedButton.addActionListener(ev -> {
-
-            SpeedMode next = inputSimulator.getSpeedMode().next();
-
-            inputSimulator.setSpeedMode(next);
-            qwenSession.setSpeedMode(next);
-
-            updateSpeedButtonText(speedButton);
-
-            appendSystem("Speed mode: " + next.getLabel());
-
-            try { config.set("speed.mode", next.name()); config.save(); }
-
-            catch (IOException ex) { AppLogger.warn("save speed.mode failed: " + ex.getMessage()); }
-
-        });
-
-
 
         return row1;
 
@@ -1111,6 +1105,20 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
 
 }
 
+    enum PlayRoute { PENDING_START, TERMINAL_RECOVERY, COOLDOWN_ADD_ACCOUNT, RESUME, STOP, START }
+
+    record PlayDispatchState(boolean pendingStartInFlight, boolean awaitingNewProfile,
+            boolean cooldownPauseActive, boolean paused, boolean workingOrPlanning) {}
+
+    static PlayRoute evaluatePlayDispatch(PlayDispatchState s) {
+        if (s.pendingStartInFlight()) return PlayRoute.PENDING_START;
+        if (s.awaitingNewProfile()) return PlayRoute.TERMINAL_RECOVERY;
+        if (s.cooldownPauseActive()) return PlayRoute.COOLDOWN_ADD_ACCOUNT;
+        if (s.paused()) return PlayRoute.RESUME;
+        if (s.workingOrPlanning()) return PlayRoute.STOP;
+        return PlayRoute.START;
+    }
+
 
 
 
@@ -1137,47 +1145,42 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
 
 
     private void handleStartButtonClick() {
-
-        if (pendingCdpStart != null && !pendingCdpStart.isDone()) {
+        AutomationLoop loop = currentLoop;
+        PlayDispatchState state = new PlayDispatchState(
+                pendingCdpStart != null && !pendingCdpStart.isDone(),
+                loop != null && loop.isAwaitingNewProfile(),
+                loop != null && loop.isPaused() && !loop.cooldownTargetNickname().isEmpty(),
+                loop != null && loop.isPaused(),
+                loop != null && (currentState == StatusMarker.State.WORKING
+                        || currentState == StatusMarker.State.PLANNING));
+        PlayRoute route = evaluatePlayDispatch(state);
+        if (route == PlayRoute.PENDING_START) {
             setStatus(StatusMarker.State.PLANNING);
             return;
         }
-
-        if (currentLoop != null && currentLoop.isAwaitingNewProfile()) {
+        if (route == PlayRoute.TERMINAL_RECOVERY) {
             offerOneProfileRecovery();
             return;
         }
-
-        if (currentLoop != null && currentLoop.isPaused()) {
-
+        if (route == PlayRoute.COOLDOWN_ADD_ACCOUNT) {
+            offerCooldownAddAccount();
+            return;
+        }
+        if (route == PlayRoute.RESUME) {
             appendSystem("Resuming session...");
-
-            currentLoop.resumeFromPause();
-
+            loop.resumeFromPause();
+            stopCooldownUi();
             return;
-
         }
-
-        if (currentLoop != null && (currentState == StatusMarker.State.WORKING
-
-                || currentState == StatusMarker.State.PLANNING)) {
-
+        if (route == PlayRoute.STOP) {
             stopAction();
-
             return;
-
         }
-
         if (startSequenceRunning) {
-
             appendSystem("Start already running.");
-
             return;
-
         }
-
         startAction();
-
     }
 
 
@@ -1242,6 +1245,52 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
             } finally {
                 recoveryRunning = false;
                 if (!recovered) setStatus(StatusMarker.State.PAUSED);
+            }
+        });
+    }
+
+    private void offerCooldownAddAccount() {
+        if (recoveryRunning) { appendSystem("Account recovery already running."); return; }
+        recoveryRunning = true;
+        setStatus(StatusMarker.State.PLANNING);
+        CompletableFuture.runAsync(() -> {
+            boolean addedOk = false;
+            try {
+                if (cdpBootstrap == null) { appendSystem("Adding an account needs CDP mode."); return; }
+                QwenProfilePool pool = QwenProfilePool.production();
+                pool.load();
+                com.freemaf.agent.cdp.AddProfileFlow flow = new com.freemaf.agent.cdp.AddProfileFlow();
+                com.freemaf.agent.cdp.AddProfileFlow.Result launched = flow.run(pool);
+                com.freemaf.agent.cdp.AddProfileFlow.Result added;
+                if (com.freemaf.agent.cdp.AddProfileFlow.REASON_WAITING_OK.equals(launched.reason())) {
+                    appendSystem("Chrome opened for manual Qwen login on " + launched.dirName()
+                            + "; press OK in the dialog after the login completes.");
+                    int outcome = showQwenLoginOkDialog();
+                    if (outcome == 0) {
+                        added = flow.finishAfterUserOk(pool);
+                    } else {
+                        flow.cancelPending();
+                        String why = "user-declined-login";
+                        if (outcome == 2) why = com.freemaf.agent.cdp.AddProfileFlow.REASON_LOGIN;
+                        added = new com.freemaf.agent.cdp.AddProfileFlow.Result(false, "", launched.dirName(), why);
+                    }
+                } else {
+                    added = launched;
+                }
+                if (!added.ok()) {
+                    appendSystem("New Qwen account NOT added: " + added.reason());
+                    return;
+                }
+                pool.load();
+                addedOk = true;
+                appendSystem("New Qwen account inserted as next: " + added.dirName());
+                AutomationLoop loop = currentLoop;
+                if (loop != null) { loop.resumeFromPause(); }
+            } catch (Exception ex) {
+                appendSystem("Add-account failed: " + ex.getMessage());
+            } finally {
+                recoveryRunning = false;
+                if (!addedOk) setStatus(StatusMarker.State.PAUSED);
             }
         });
     }
@@ -2981,6 +3030,7 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
             updateStartButton();
 
             updateStatusIndicator();
+            refreshCooldownUi();
 
         });
 
@@ -3002,6 +3052,33 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
 
         statusIndicator.setBackground(c);
 
+    }
+
+    private void refreshCooldownUi() {
+        AutomationLoop loop = currentLoop;
+        boolean active = loop != null && loop.isPaused() && !loop.cooldownTargetNickname().isEmpty();
+        if (active) {
+            cooldownLabel.setText(AccountCooldown.formatCountdown(loop.cooldownRemainingMs()));
+            cooldownLabel.setVisible(true);
+            if (addAccountButton != null) {
+                addAccountButton.setVisible(true);
+            }
+            if (cooldownTimer != null && !cooldownTimer.isRunning()) {
+                cooldownTimer.start();
+            }
+        } else {
+            stopCooldownUi();
+        }
+    }
+
+    private void stopCooldownUi() {
+        if (cooldownTimer != null && cooldownTimer.isRunning()) {
+            cooldownTimer.stop();
+        }
+        cooldownLabel.setVisible(false);
+        if (addAccountButton != null) {
+            addAccountButton.setVisible(false);
+        }
     }
 
 
@@ -3135,6 +3212,7 @@ try {
         startSequenceRunning = false;
 
         currentLoop = null;
+        stopCooldownUi();
 
         updateStartButton();
 

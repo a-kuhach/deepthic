@@ -116,6 +116,19 @@ class AutomationLoopSessionMigrationTest {
 
 
 
+    private AutomationLoop newLoopWithBoot(Config c, com.freemaf.agent.cdp.CdpBootstrap boot) {
+        return new AutomationLoop(
+                mock(ChatConsole.class),
+                mock(ConsolePanel.class),
+                mock(StatusMarker.class),
+                mock(PromptQueue.class),
+                mock(QwenSession.class),
+                mock(PowerShellExecutor.class),
+                c,
+                mockWindowManager(),
+                boot);
+    }
+
     private AutomationLoop newLoop(Config c) {
 
         return new AutomationLoop(
@@ -170,7 +183,7 @@ class AutomationLoopSessionMigrationTest {
 
     @Test
 
-    void counterIncrementsOnlyForExecutor() throws Exception {
+    void receivePathDoesNotIncrementConfigCounter() throws Exception {
 
         Config c = newConfig();
 
@@ -180,21 +193,27 @@ class AutomationLoopSessionMigrationTest {
 
 
 
-        long after = loop.touchExecutorCounterIfActive();
+        boolean seamGone = false;
 
-        assertEquals(11L, after);
+        try {
 
-        assertEquals(11L, c.getExecutorMessageCount());
+            AutomationLoop.class.getDeclaredMethod("touchExecutorCounterIfActive");
+
+        } catch (NoSuchMethodException expected) {
+
+            seamGone = true;
+
+        }
+
+        assertTrue(seamGone, "step 2.4.3 removes the receive-side increment seam");
+
+        assertEquals(10L, c.getExecutorMessageCount());
 
 
 
         setActiveReviewerRole(loop, "JUDGE");
 
-        long preserved = loop.touchExecutorCounterIfActive();
-
-        assertEquals(11L, preserved);
-
-        assertEquals(11L, c.getExecutorMessageCount());
+        assertEquals(10L, c.getExecutorMessageCount());
 
     }
 
@@ -202,50 +221,33 @@ class AutomationLoopSessionMigrationTest {
 
     @Test
 
-    void warningInjectedIntoExecutorPromptAtCounterHundred() throws Exception {
-
+    void warningInjectedIntoExecutorPromptAtGeneration28() throws Exception {
         Config c = newConfig();
-
-        c.setExecutorMessageCount(100L);
-
-        AutomationLoop loop = newLoop(c);
-
-
-
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.generations(false)).thenReturn(27);
+        AutomationLoop loop = newLoopWithBoot(c, boot);
         String out = loop.injectMigrationWarningIfNeeded("PROMPT");
-
-        assertTrue(out.contains("Счётчик сообщений Executor достиг 100"));
-
-        loop.applyMigrationWarningDelivery(true);
-
-        assertTrue(loop.isWarningInjected());
-
+        assertTrue(out.contains("3 generations remain"));
         assertTrue(out.endsWith("PROMPT"));
-
+        loop.applyMigrationWarningDelivery(true);
+        assertTrue(loop.isWarningInjected());
     }
 
 
 
     @Test
 
-    void warningNotInjectedIntoReviewerPrompt() throws Exception {
-
+    void reviewerWarningUsesReviewerCounter() throws Exception {
         Config c = newConfig();
-
-        c.setExecutorMessageCount(100L);
-
-        AutomationLoop loop = newLoop(c);
-
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.generations(true)).thenReturn(28);
+        when(boot.generations(false)).thenReturn(0);
+        AutomationLoop loop = newLoopWithBoot(c, boot);
         setActiveReviewerRole(loop, "JUDGE");
-
-
-
         String out = loop.injectMigrationWarningIfNeeded("PROMPT");
-
-        assertEquals("PROMPT", out);
-
-        assertFalse(loop.isWarningInjected());
-
+        assertTrue(out.contains("2 generations remain"));
+        verify(boot, times(1)).generations(true);
+        verify(boot, org.mockito.Mockito.never()).generations(false);
     }
 
 
@@ -253,49 +255,32 @@ class AutomationLoopSessionMigrationTest {
     @Test
 
     void warningNotInjectedWhileAwaitingConfirm() throws Exception {
-
         Config c = newConfig();
-
-        c.setExecutorMessageCount(100L);
-
-        AutomationLoop loop = newLoop(c);
-
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.generations(false)).thenReturn(27);
+        AutomationLoop loop = newLoopWithBoot(c, boot);
         loop.recognizeMigrationStart(List.of(startEvent()), "EXECUTOR");
-
         assertTrue(loop.isAwaitingMigrationConfirm());
-
-
-
         String out = loop.injectMigrationWarningIfNeeded("PROMPT");
-
         assertEquals("PROMPT", out);
-
     }
 
 
 
     @Test
-
-    void recognizeStartSetsFlagOnlyForExecutor() {
-
-        Config c = newConfig();
-
-        AutomationLoop loop = newLoop(c);
-
-        loop.recognizeMigrationStart(List.of(startEvent()), "EXECUTOR");
-
-        assertTrue(loop.isAwaitingMigrationConfirm());
-
-
-
+    void recognizeStartSetsAwaitFlagForAllThreeMigratingRoles() {
+        for (String role : new String[] { "EXECUTOR", "JUDGE", "CODE_REVIEWER" }) {
+            Config c = newConfig();
+            AutomationLoop loop = newLoop(c);
+            loop.recognizeMigrationStart(List.of(startEvent()), role);
+            assertTrue(loop.isAwaitingMigrationConfirm(), "await flag must be set for " + role);
+            assertEquals(role, loop.migratingRole(), "migrating role must be recorded for " + role);
+        }
         Config c2 = newConfig();
-
         AutomationLoop loop2 = newLoop(c2);
-
-        loop2.recognizeMigrationStart(List.of(startEvent()), "JUDGE");
-
+        loop2.recognizeMigrationStart(List.of(startEvent()), "ANALYST");
         assertFalse(loop2.isAwaitingMigrationConfirm());
-
+        org.junit.jupiter.api.Assertions.assertNull(loop2.migratingRole());
     }
 
 
@@ -306,7 +291,7 @@ class AutomationLoopSessionMigrationTest {
 
     @Test
 
-    void performSessionMigrationClosesOldAndResetsState() throws Exception {
+    void performSessionMigrationClosesOldAndPreservesQuota() throws Exception {
 
         Config c = newConfig();
 
@@ -358,7 +343,7 @@ class AutomationLoopSessionMigrationTest {
 
             assertEquals(0L, c.getLastReviewerHwnd());
 
-            assertEquals(0L, c.getExecutorMessageCount());
+            assertEquals(42L, c.getExecutorMessageCount(), "migration must not reset the persisted counter");
 
             assertTrue(c.getIgnoredHwnds().contains(100L));
 
@@ -374,7 +359,7 @@ class AutomationLoopSessionMigrationTest {
 
     @Test
 
-    void openNewChatResetsCounter() throws Exception {
+    void openNewChatPreservesPersistedCounter() throws Exception {
 
         Config c = newConfig();
 
@@ -406,7 +391,7 @@ class AutomationLoopSessionMigrationTest {
 
 
 
-            assertEquals(0L, c.getExecutorMessageCount());
+            assertEquals(77L, c.getExecutorMessageCount());
 
         }
 
@@ -458,7 +443,7 @@ class AutomationLoopSessionMigrationTest {
 
     @Test
 
-    void recoverNewExecutorResetsCounter() throws Exception {
+    void recoverNewExecutorPreservesPersistedCounter() throws Exception {
 
         Config c = newConfig();
 
@@ -492,7 +477,7 @@ class AutomationLoopSessionMigrationTest {
 
 
 
-            assertEquals(0L, c.getExecutorMessageCount());
+            assertEquals(77L, c.getExecutorMessageCount());
 
         }
 
@@ -543,32 +528,29 @@ class AutomationLoopSessionMigrationTest {
     }
 
     @Test
-    void injectMigrationWarning_counterBelow100_doesNotSetFlag() throws Exception {
+    void injectMigrationWarning_belowFirstWarning_doesNotSetFlag() throws Exception {
         Config c = newConfig();
-        c.setExecutorMessageCount(50L);
-        AutomationLoop loop = newLoop(c);
-
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.generations(false)).thenReturn(26);
+        AutomationLoop loop = newLoopWithBoot(c, boot);
         String out = loop.injectMigrationWarningIfNeeded("PROMPT");
         assertEquals("PROMPT", out);
         assertFalse(loop.isWarningInjected());
         assertFalse(loop.isWarningPrependPending());
-
         loop.applyMigrationWarningDelivery(true);
         assertFalse(loop.isWarningInjected());
     }
 
     @Test
-    void injectMigrationWarning_counterAt100_setsFlagOnlyAfterDelivery() throws Exception {
+    void injectMigrationWarning_at28_setsMarkerOnlyAfterDelivery() throws Exception {
         Config c = newConfig();
-        c.setExecutorMessageCount(100L);
-        AutomationLoop loop = newLoop(c);
-
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.generations(false)).thenReturn(27);
+        AutomationLoop loop = newLoopWithBoot(c, boot);
         String out = loop.injectMigrationWarningIfNeeded("PROMPT");
-        assertTrue(out.contains("Счётчик сообщений Executor достиг 100"));
-        assertTrue(out.endsWith("PROMPT"));
+        assertTrue(out.contains("3 generations remain"));
         assertFalse(loop.isWarningInjected());
         assertTrue(loop.isWarningPrependPending());
-
         loop.applyMigrationWarningDelivery(true);
         assertTrue(loop.isWarningInjected());
     }
@@ -576,21 +558,17 @@ class AutomationLoopSessionMigrationTest {
     @Test
     void injectMigrationWarning_deliveryFailure_retainsWarning() throws Exception {
         Config c = newConfig();
-        c.setExecutorMessageCount(100L);
-        AutomationLoop loop = newLoop(c);
-
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.generations(false)).thenReturn(27);
+        AutomationLoop loop = newLoopWithBoot(c, boot);
         String first = loop.injectMigrationWarningIfNeeded("P1");
-        assertTrue(first.contains("Счётчик сообщений Executor достиг 100"));
+        assertTrue(first.contains("3 generations remain"));
         assertFalse(loop.isWarningInjected());
-
-        // Simulate a delivery throw: skip applyMigrationWarningDelivery entirely.
         String second = loop.injectMigrationWarningIfNeeded("P2");
-        assertTrue(second.contains("Счётчик сообщений Executor достиг 100"));
+        assertTrue(second.contains("3 generations remain"));
         assertTrue(loop.isWarningPrependPending());
-
         loop.applyMigrationWarningDelivery(false);
         assertFalse(loop.isWarningInjected());
-
         loop.applyMigrationWarningDelivery(true);
         assertTrue(loop.isWarningInjected());
     }
@@ -629,9 +607,9 @@ class AutomationLoopSessionMigrationTest {
         QwenSession session = mock(QwenSession.class);
         AutomationLoop loop = new AutomationLoop(chat, mock(ConsolePanel.class), marker, queue,
                 session, mock(PowerShellExecutor.class), cfg, mockWindowManager());
-        Field warn = AutomationLoop.class.getDeclaredField("warningInjected");
+        Field warn = AutomationLoop.class.getDeclaredField("lastWarnedGeneration");
         warn.setAccessible(true);
-        warn.setBoolean(loop, true);
+        warn.setInt(loop, 28);
         Field await = AutomationLoop.class.getDeclaredField("awaitingMigrationConfirm");
         await.setAccessible(true);
         await.setBoolean(loop, true);
@@ -647,8 +625,8 @@ class AutomationLoopSessionMigrationTest {
         last.set(loop, unserved);
         org.mockito.Mockito.clearInvocations(marker, queue, session, cfg);
         loop.resetMigrationStateForNewProfile();
-        verify(cfg, times(1)).setExecutorMessageCount(0L);
-        assertFalse(warn.getBoolean(loop), "warningInjected must be reset");
+        verify(cfg, org.mockito.Mockito.never()).setExecutorMessageCount(anyLong());
+        assertEquals(0, warn.getInt(loop), "lastWarnedGeneration must be reset");
         assertFalse(await.getBoolean(loop), "awaitingMigrationConfirm must be reset");
         assertFalse(pend.getBoolean(loop), "warningPrependPending must be reset");
         assertFalse(pauseFlag.getBoolean(loop), "the loop must leave PAUSED");
@@ -660,16 +638,16 @@ class AutomationLoopSessionMigrationTest {
     }
 
     @Test
-    void freshRunResetsPersistedCounterAndMigrationFlags() throws Exception {
+    void freshRunPreservesQuotaAndClearsMigrationFlags() throws Exception {
         Config cfg = org.mockito.Mockito.spy(newConfig());
         cfg.setExecutorMessageCount(101L);
         QwenSession session = mock(QwenSession.class);
         AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
                 mock(StatusMarker.class), mock(PromptQueue.class), session,
                 mock(PowerShellExecutor.class), cfg, mockWindowManager());
-        Field warn = AutomationLoop.class.getDeclaredField("warningInjected");
+        Field warn = AutomationLoop.class.getDeclaredField("lastWarnedGeneration");
         warn.setAccessible(true);
-        warn.setBoolean(loop, true);
+        warn.setInt(loop, 28);
         Field await = AutomationLoop.class.getDeclaredField("awaitingMigrationConfirm");
         await.setAccessible(true);
         await.setBoolean(loop, true);
@@ -678,12 +656,419 @@ class AutomationLoopSessionMigrationTest {
         pend.setBoolean(loop, true);
         org.mockito.Mockito.clearInvocations(cfg, session);
         loop.resetMigrationStateForFreshRun();
-        verify(cfg, times(1)).setExecutorMessageCount(0L);
-        org.junit.jupiter.api.Assertions.assertEquals(0L, cfg.getExecutorMessageCount());
-        assertFalse(warn.getBoolean(loop), "warningInjected must be cleared on a fresh run");
+        verify(cfg, org.mockito.Mockito.never()).setExecutorMessageCount(anyLong());
+        org.junit.jupiter.api.Assertions.assertEquals(101L, cfg.getExecutorMessageCount());
+        assertEquals(0, warn.getInt(loop), "lastWarnedGeneration must be cleared on a fresh run");
         assertFalse(await.getBoolean(loop), "awaitingMigrationConfirm must be cleared on a fresh run");
         assertFalse(pend.getBoolean(loop), "warningPrependPending must be cleared on a fresh run");
         verify(session, times(1)).setAwaitingMigrationConfirm(false);
+    }
+    @Test
+    void threeWarningsFireInOneSession() throws Exception {
+        Config c = newConfig();
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.generations(false)).thenReturn(27, 28, 29);
+        AutomationLoop loop = newLoopWithBoot(c, boot);
+        String w28 = loop.injectMigrationWarningIfNeeded("P28");
+        assertTrue(w28.contains("3 generations remain"));
+        loop.applyMigrationWarningDelivery(true);
+        String w29 = loop.injectMigrationWarningIfNeeded("P29");
+        assertTrue(w29.contains("2 generations remain"));
+        loop.applyMigrationWarningDelivery(true);
+        String w30 = loop.injectMigrationWarningIfNeeded("P30");
+        assertTrue(w30.contains("LAST generation"));
+        loop.applyMigrationWarningDelivery(true);
+        Field marker = AutomationLoop.class.getDeclaredField("lastWarnedGeneration");
+        marker.setAccessible(true);
+        assertEquals(30, marker.getInt(loop));
+        assertEquals("P30", loop.injectMigrationWarningIfNeeded("P30"));
+    }
+
+    @Test
+    void migrationZoneRejectionEnqueuesOneReminder() throws Exception {
+        Config c = newConfig();
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.generations(false)).thenReturn(28);
+        PromptQueue queue = mock(PromptQueue.class);
+        AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                mock(StatusMarker.class), queue, mock(QwenSession.class),
+                mock(PowerShellExecutor.class), c, mockWindowManager(), boot);
+        Method seam = AutomationLoop.class.getDeclaredMethod("handleMigrationZoneRejected",
+                MigrationZoneRejectedException.class);
+        seam.setAccessible(true);
+        seam.invoke(loop, new MigrationZoneRejectedException("format invalid"));
+        verify(queue, times(1)).addDirect(org.mockito.ArgumentMatchers.contains("REJECTED"));
+    }
+
+    @Test
+    void migrationZoneRejectionAtBudgetEndRoutesToForceClose() throws Exception {
+        Config c = newConfig();
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.generations(false)).thenReturn(30);
+        PromptQueue queue = mock(PromptQueue.class);
+        StatusMarker marker = mock(StatusMarker.class);
+        AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                marker, queue, mock(QwenSession.class),
+                mock(PowerShellExecutor.class), c, mockWindowManager(), boot);
+        org.mockito.Mockito.clearInvocations(marker, queue);
+        Method seam = AutomationLoop.class.getDeclaredMethod("handleMigrationZoneRejected",
+                MigrationZoneRejectedException.class);
+        seam.setAccessible(true);
+        seam.invoke(loop, new MigrationZoneRejectedException("format invalid at 30"));
+        org.mockito.Mockito.verifyNoInteractions(queue);
+        verify(marker, times(1)).setState(StatusMarker.State.PAUSED);
+        Field pausedField = AutomationLoop.class.getDeclaredField("paused");
+        pausedField.setAccessible(true);
+        assertTrue(pausedField.getBoolean(loop));
+    }
+
+    @Test
+    void confirmNagReRequestsBelowBudgetAndTargetsMigratingRole() throws Exception {
+        Config c = newConfig();
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.generations(false)).thenReturn(29);
+        PromptQueue queue = mock(PromptQueue.class);
+        AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                mock(StatusMarker.class), queue, mock(QwenSession.class), mock(PowerShellExecutor.class),
+                c, mockWindowManager(), boot);
+        loop.recognizeMigrationStart(List.of(startEvent()), "JUDGE");
+        try (MockedStatic<SystemInstructionProvider> sip = mockStatic(SystemInstructionProvider.class)) {
+            sip.when(() -> SystemInstructionProvider.getMinimalFormatRules()).thenReturn("RULES");
+            loop.reRequestMigrationConfirm("response has no CONFIRM");
+        }
+        assertTrue(loop.isAwaitingMigrationConfirm());
+        verify(queue, times(1)).addDirect(org.mockito.ArgumentMatchers.contains("ROLE_TO_ACT: JUDGE"));
+        verify(queue, times(1)).addDirect(org.mockito.ArgumentMatchers.contains("Write-Output \"AGENT_SESSION_MIGRATE_CONFIRM"));
+    }
+
+    @Test
+    void confirmNagCannotLoopPastBudget() throws Exception {
+        Config c = newConfig();
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.generations(false)).thenReturn(30);
+        PromptQueue queue = mock(PromptQueue.class);
+        AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                mock(StatusMarker.class), queue, mock(QwenSession.class), mock(PowerShellExecutor.class),
+                c, mockWindowManager(), boot);
+        loop.recognizeMigrationStart(List.of(startEvent()), "EXECUTOR");
+        loop.reRequestMigrationConfirm("getValidResponse failed: test");
+        assertFalse(loop.isAwaitingMigrationConfirm(), "await flag must clear at the budget deadline");
+        org.junit.jupiter.api.Assertions.assertNull(loop.migratingRole());
+        verify(queue, org.mockito.Mockito.never()).addDirect(anyString());
+    }
+
+    @Test
+    void executorRotationWithoutDistinctAccountPausesForAddAccount() throws Exception {
+        Config c = newConfig();
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.nextExecutorAccount()).thenReturn(null);
+        PromptQueue queue = mock(PromptQueue.class);
+        StatusMarker marker = mock(StatusMarker.class);
+        AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                marker, queue, mock(QwenSession.class), mock(PowerShellExecutor.class),
+                c, mockWindowManager(), boot);
+        org.mockito.Mockito.clearInvocations(marker, queue);
+        loop.performSessionMigration(null);
+        verify(boot, times(1)).closeReviewer();
+        verify(boot, org.mockito.Mockito.never()).relaunchExecutorOnCurrentProfile();
+        verify(marker, times(1)).setState(StatusMarker.State.PAUSED);
+        verify(queue, org.mockito.Mockito.never()).add(any(Prompt.class));
+        assertTrue(loop.isAwaitingNewProfile());
+        Field pausedField = AutomationLoop.class.getDeclaredField("paused");
+        pausedField.setAccessible(true);
+        assertTrue(pausedField.getBoolean(loop));
+    }
+
+    @Test
+    void cooldownSeamUsesAccountCooldownReady() {
+        AutomationLoop loop = newLoop(newConfig());
+        long now = System.currentTimeMillis();
+        assertTrue(loop.cooldownReady(0L));
+        assertFalse(loop.cooldownReady(now));
+        assertTrue(loop.cooldownReady(now - AccountCooldown.COOLDOWN_MS));
+        assertFalse(loop.cooldownReady(now - AccountCooldown.COOLDOWN_MS + 1L));
+    }
+
+    @Test
+    void freshRunDoesNotWarnOnFreshFullQuotaProfile() throws Exception {
+        Config c = newConfig();
+        c.setExecutorMessageCount(101L);
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.generations(false)).thenReturn(0);
+        AutomationLoop loop = newLoopWithBoot(c, boot);
+        loop.resetMigrationStateForFreshRun();
+        assertEquals(101L, c.getExecutorMessageCount());
+        assertEquals("PROMPT", loop.injectMigrationWarningIfNeeded("PROMPT"));
+        assertFalse(loop.isWarningInjected());
+    }
+
+    @Test
+    void migrationPreservesLeavingAccountCountersAndClosedAt() throws Exception {
+        java.nio.file.Path root = java.nio.file.Path.of("agent/cache/_/s247pool-" + System.nanoTime());
+        java.nio.file.Files.createDirectories(root);
+        try {
+            QwenProfilePool pool = new QwenProfilePool(root);
+            pool.insertAsNext("Left", "profile-01");
+            pool.insertAsNext("Rev", "profile-02");
+            pool.insertAsNext("Third", "profile-03");
+            pool.makeCurrent("profile-01");
+            pool.setExecutorGenerations("Left", 20);
+            pool.setReviewerGenerations("Left", 25);
+            pool.setClosedAt("Left", 123456789L);
+            com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class,
+                    org.mockito.Mockito.CALLS_REAL_METHODS);
+            Field poolField = com.freemaf.agent.cdp.CdpBootstrap.class.getDeclaredField("activePool");
+            poolField.setAccessible(true);
+            poolField.set(boot, pool);
+            org.mockito.Mockito.doNothing().when(boot).closeReviewer();
+            org.mockito.Mockito.doNothing().when(boot).relaunchExecutorOnCurrentProfile();
+            org.mockito.Mockito.doNothing().when(boot).ensureExecutorTabFresh();
+            org.mockito.Mockito.doNothing().when(boot).activateExecutor();
+            PromptQueue queue = mock(PromptQueue.class);
+            AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                    mock(StatusMarker.class), queue, mock(QwenSession.class),
+                    mock(PowerShellExecutor.class), newConfig(), mockWindowManager(), boot);
+            loop.performSessionMigration(null);
+            QwenProfilePool.QwenAccount left = null;
+            for (QwenProfilePool.QwenAccount a : pool.accounts()) {
+                if ("Left".equals(a.nickname())) left = a;
+            }
+            org.junit.jupiter.api.Assertions.assertNotNull(left);
+            assertEquals(20, left.executorGenerations());
+            assertEquals(25, left.reviewerGenerations());
+            assertEquals(123456789L, left.closedAtMs());
+            org.junit.jupiter.api.Assertions.assertNotEquals("Left", pool.current().nickname());
+            verify(queue, times(1)).add(any(Prompt.class));
+        } finally {
+            try (java.util.stream.Stream<java.nio.file.Path> walk = java.nio.file.Files.walk(root)) {
+                walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                    try { java.nio.file.Files.deleteIfExists(p); } catch (Exception ignored) { }
+                });
+            }
+        }
+    }
+
+    @Test
+    void reviewerMigrationNeverRelaunchesExecutorAndKeepsExecutorTabId() throws Exception {
+        Config cfg = org.mockito.Mockito.spy(newConfig());
+        String tabBefore = cfg.getCdpExecutorTabId();
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.rotateReviewerToNextAccount()).thenReturn(true);
+        PromptQueue queue = mock(PromptQueue.class);
+        AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                mock(StatusMarker.class), queue, mock(QwenSession.class), mock(PowerShellExecutor.class),
+                cfg, mockWindowManager(), boot);
+        try (MockedStatic<SystemInstructionProvider> sip = mockStatic(SystemInstructionProvider.class)) {
+            sip.when(() -> SystemInstructionProvider.getMinimalFormatRules()).thenReturn("RULES");
+            sip.when(() -> SystemInstructionProvider.getReviewerRules("JUDGE")).thenReturn("JUDGE_RULES");
+            loop.performReviewerMigration("JUDGE");
+        }
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(boot);
+        order.verify(boot).rotateReviewerToNextAccount();
+        order.verify(boot).relaunchReviewerOnCurrentProfile();
+        order.verify(boot).openReviewer();
+        verify(boot, org.mockito.Mockito.never()).relaunchExecutorOnCurrentProfile();
+        verify(boot, org.mockito.Mockito.never()).closeExecutor();
+        verify(boot, org.mockito.Mockito.never()).openExecutor();
+        verify(boot, org.mockito.Mockito.never()).ensureExecutorTabFresh();
+        verify(cfg, org.mockito.Mockito.never()).setCdpExecutorTabId(anyString());
+        assertEquals(tabBefore, cfg.getCdpExecutorTabId());
+        verify(queue, times(1)).add(anyString());
+    }
+
+    @Test
+    void reviewerMigrationPayloadCarriesSummaryAndHandoff() {
+        AutomationLoop loop = newLoop(newConfig());
+        String payload;
+        try (MockedStatic<SystemInstructionProvider> sip = mockStatic(SystemInstructionProvider.class)) {
+            sip.when(() -> SystemInstructionProvider.getMinimalFormatRules()).thenReturn("RULES");
+            sip.when(() -> SystemInstructionProvider.getReviewerRules("CODE_REVIEWER")).thenReturn("CR_RULES");
+            payload = loop.reviewerHandoffPayload("CODE_REVIEWER");
+        }
+        assertTrue(payload.contains("UNFINISHED REVIEW SUMMARY"), "payload must carry the summary");
+        assertTrue(payload.contains("HANDOFF"), "payload must carry the handoff");
+        assertTrue(payload.contains("ROLE_TO_ACT: CODE_REVIEWER"));
+        assertTrue(payload.contains("CR_RULES"));
+    }
+
+    @Test
+    void forceCloseOnInvalidGenerationThirtyStartsNewSession() throws Exception {
+        Config c = newConfig();
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.generations(false)).thenReturn(30);
+        when(boot.nextExecutorAccount()).thenReturn(new QwenProfilePool.QwenAccount("Next", "profile-03", 0, 0, 0L));
+        when(boot.rotateExecutorToNextAccount()).thenReturn(true);
+        PromptQueue queue = mock(PromptQueue.class);
+        AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                mock(StatusMarker.class), queue, mock(QwenSession.class), mock(PowerShellExecutor.class),
+                c, mockWindowManager(), boot);
+        java.lang.reflect.Method seam = AutomationLoop.class.getDeclaredMethod("handleMigrationZoneRejected",
+                MigrationZoneRejectedException.class);
+        seam.setAccessible(true);
+        seam.invoke(loop, new MigrationZoneRejectedException("invalid response at 30"));
+        verify(boot, times(1)).relaunchExecutorOnCurrentProfile();
+        verify(queue, times(1)).add(any(Prompt.class));
+        assertFalse(loop.isAwaitingMigrationConfirm());
+        org.junit.jupiter.api.Assertions.assertNull(loop.migratingRole());
+    }
+
+    @Test
+    void forceCloseOnMissedConfirmDeadlineStartsNewSession() throws Exception {
+        Config c = newConfig();
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.generations(false)).thenReturn(30);
+        when(boot.nextExecutorAccount()).thenReturn(new QwenProfilePool.QwenAccount("Next", "profile-03", 0, 0, 0L));
+        when(boot.rotateExecutorToNextAccount()).thenReturn(true);
+        PromptQueue queue = mock(PromptQueue.class);
+        AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                mock(StatusMarker.class), queue, mock(QwenSession.class), mock(PowerShellExecutor.class),
+                c, mockWindowManager(), boot);
+        loop.recognizeMigrationStart(List.of(startEvent()), "EXECUTOR");
+        loop.reRequestMigrationConfirm("getValidResponse failed: deadline missed");
+        verify(boot, times(1)).relaunchExecutorOnCurrentProfile();
+        verify(queue, times(1)).add(any(Prompt.class));
+        verify(queue, org.mockito.Mockito.never()).addDirect(anyString());
+        assertFalse(loop.isAwaitingMigrationConfirm());
+    }
+
+    @Test
+    void droppedSessionResumesInPlaceAboveTenAndMigratesAtTen() throws Exception {
+        com.freemaf.agent.cdp.CdpBootstrap b1 = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(b1.generations(false)).thenReturn(19);
+        PromptQueue q1 = mock(PromptQueue.class);
+        AutomationLoop l1 = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                mock(StatusMarker.class), q1, mock(QwenSession.class), mock(PowerShellExecutor.class),
+                newConfig(), mockWindowManager(), b1);
+        try (MockedStatic<SystemInstructionProvider> sip = mockStatic(SystemInstructionProvider.class)) {
+            sip.when(() -> SystemInstructionProvider.getMinimalFormatRules()).thenReturn("RULES");
+            l1.handleDroppedSession("tab closed");
+        }
+        verify(b1, org.mockito.Mockito.never()).relaunchExecutorOnCurrentProfile();
+        verify(q1, times(1)).addDirect(anyString());
+        com.freemaf.agent.cdp.CdpBootstrap b2 = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(b2.generations(false)).thenReturn(20);
+        when(b2.nextExecutorAccount()).thenReturn(new QwenProfilePool.QwenAccount("Next", "profile-03", 0, 0, 0L));
+        when(b2.rotateExecutorToNextAccount()).thenReturn(true);
+        PromptQueue q2 = mock(PromptQueue.class);
+        AutomationLoop l2 = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                mock(StatusMarker.class), q2, mock(QwenSession.class), mock(PowerShellExecutor.class),
+                newConfig(), mockWindowManager(), b2);
+        l2.handleDroppedSession("tab closed");
+        verify(b2, times(1)).relaunchExecutorOnCurrentProfile();
+        verify(q2, org.mockito.Mockito.never()).addDirect(anyString());
+    }
+
+    @Test
+    void cooldownPauseExposesTargetAndRemainingWhenNextNotReady() throws Exception {
+        Config c = newConfig();
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class,
+                org.mockito.Mockito.CALLS_REAL_METHODS);
+        QwenProfilePool pool = mock(QwenProfilePool.class);
+        long now = System.currentTimeMillis();
+        QwenProfilePool.QwenAccount left = new QwenProfilePool.QwenAccount("Left", "profile-01", 30, 0, now - 1000L);
+        QwenProfilePool.QwenAccount rev = new QwenProfilePool.QwenAccount("Rev", "profile-02", 0, 0, 0L);
+        QwenProfilePool.QwenAccount cooling = new QwenProfilePool.QwenAccount("Cooling", "profile-03", 0, 0, now);
+        QwenProfilePool.QwenAccount ready = new QwenProfilePool.QwenAccount("Ready", "profile-04", 0, 0, 0L);
+        when(pool.isEmpty()).thenReturn(false);
+        when(pool.accounts()).thenReturn(java.util.List.of(left, rev, cooling, ready));
+        when(pool.currentIndex()).thenReturn(0);
+        when(pool.reviewerIndex()).thenReturn(1);
+        when(pool.reviewerAccount()).thenReturn(rev);
+        Field pf = com.freemaf.agent.cdp.CdpBootstrap.class.getDeclaredField("activePool");
+        pf.setAccessible(true);
+        pf.set(boot, pool);
+        org.mockito.Mockito.doNothing().when(boot).closeReviewer();
+        PromptQueue queue = mock(PromptQueue.class);
+        StatusMarker marker = mock(StatusMarker.class);
+        AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                marker, queue, mock(QwenSession.class), mock(PowerShellExecutor.class),
+                c, mockWindowManager(), boot);
+        org.mockito.Mockito.clearInvocations(marker, queue, pool);
+        loop.performSessionMigration(null);
+        assertTrue(loop.isPaused());
+        assertTrue(loop.isAwaitingNewProfile());
+        assertEquals("Cooling", loop.cooldownTargetNickname());
+        long rem = loop.cooldownRemainingMs();
+        assertTrue(rem > 0L && rem <= AccountCooldown.COOLDOWN_MS);
+        verify(marker, times(1)).setState(StatusMarker.State.PAUSED);
+        verify(pool, org.mockito.Mockito.never()).makeCurrent(anyString());
+        verify(boot, org.mockito.Mockito.never()).relaunchExecutorOnCurrentProfile();
+        verify(queue, org.mockito.Mockito.never()).add(any(Prompt.class));
+    }
+
+    @Test
+    void rotationProceedsExactlyAtCooldownBoundary() throws Exception {
+        Config c = newConfig();
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class,
+                org.mockito.Mockito.CALLS_REAL_METHODS);
+        QwenProfilePool pool = mock(QwenProfilePool.class);
+        long now = System.currentTimeMillis();
+        QwenProfilePool.QwenAccount left = new QwenProfilePool.QwenAccount("Left", "profile-01", 30, 0, now);
+        QwenProfilePool.QwenAccount rev = new QwenProfilePool.QwenAccount("Rev", "profile-02", 0, 0, 0L);
+        QwenProfilePool.QwenAccount next = new QwenProfilePool.QwenAccount("Next", "profile-03", 0, 0,
+                now - AccountCooldown.COOLDOWN_MS);
+        when(pool.isEmpty()).thenReturn(false);
+        when(pool.accounts()).thenReturn(java.util.List.of(left, rev, next));
+        when(pool.currentIndex()).thenReturn(0);
+        when(pool.reviewerIndex()).thenReturn(1);
+        when(pool.reviewerAccount()).thenReturn(rev);
+        when(pool.makeCurrent("profile-03")).thenReturn(true);
+        Field pf = com.freemaf.agent.cdp.CdpBootstrap.class.getDeclaredField("activePool");
+        pf.setAccessible(true);
+        pf.set(boot, pool);
+        org.mockito.Mockito.doNothing().when(boot).closeReviewer();
+        org.mockito.Mockito.doNothing().when(boot).relaunchExecutorOnCurrentProfile();
+        org.mockito.Mockito.doNothing().when(boot).ensureExecutorTabFresh();
+        org.mockito.Mockito.doNothing().when(boot).activateExecutor();
+        PromptQueue queue = mock(PromptQueue.class);
+        AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                mock(StatusMarker.class), queue, mock(QwenSession.class), mock(PowerShellExecutor.class),
+                c, mockWindowManager(), boot);
+        loop.performSessionMigration(null);
+        assertFalse(loop.isPaused());
+        assertEquals("", loop.cooldownTargetNickname());
+        verify(pool, times(1)).makeCurrent("profile-03");
+        verify(boot, times(1)).relaunchExecutorOnCurrentProfile();
+        verify(queue, times(1)).add(any(Prompt.class));
+    }
+
+    @Test
+    void reviewerMigrationPausesWhenNextReviewerCooling() throws Exception {
+        Config c = newConfig();
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        long now = System.currentTimeMillis();
+        QwenProfilePool.QwenAccount cooling = new QwenProfilePool.QwenAccount("RevCool", "profile-03", 0, 30, now);
+        when(boot.nextReviewerAccount()).thenReturn(cooling);
+        when(boot.rotateReviewerToNextAccount()).thenReturn(true);
+        PromptQueue queue = mock(PromptQueue.class);
+        StatusMarker marker = mock(StatusMarker.class);
+        AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                marker, queue, mock(QwenSession.class), mock(PowerShellExecutor.class),
+                c, mockWindowManager(), boot);
+        org.mockito.Mockito.clearInvocations(marker, queue);
+        loop.performReviewerMigration("JUDGE");
+        assertTrue(loop.isPaused());
+        assertEquals("RevCool", loop.cooldownTargetNickname());
+        assertTrue(loop.cooldownRemainingMs() > 0L);
+        verify(boot, org.mockito.Mockito.never()).rotateReviewerToNextAccount();
+        verify(boot, org.mockito.Mockito.never()).relaunchReviewerOnCurrentProfile();
+        verify(boot, org.mockito.Mockito.never()).relaunchExecutorOnCurrentProfile();
+        verify(marker, times(1)).setState(StatusMarker.State.PAUSED);
+        verify(queue, org.mockito.Mockito.never()).add(any(Prompt.class));
+    }
+
+    @Test
+    void noTargetPauseClearsCooldownCountdown() {
+        AutomationLoop loop = newLoop(newConfig());
+        QwenProfilePool.QwenAccount t = new QwenProfilePool.QwenAccount("Cool", "profile-03", 0, 0,
+                System.currentTimeMillis());
+        loop.pauseForAccountRotation("cooling", t);
+        assertEquals("Cool", loop.cooldownTargetNickname());
+        assertTrue(loop.cooldownRemainingMs() > 0L);
+        loop.pauseForAccountRotation("no distinct account");
+        assertEquals("", loop.cooldownTargetNickname());
+        assertEquals(0L, loop.cooldownRemainingMs());
+        assertTrue(loop.isAwaitingNewProfile());
     }
 }
 

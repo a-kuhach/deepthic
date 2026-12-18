@@ -27,7 +27,7 @@ public final class QwenProfilePool {
         }
     }
 
-    private static final int SCHEMA_VERSION = 1;
+    private static final int SCHEMA_VERSION = 2;
     private static final String DIR_PREFIX = "profile-";
     private static final String STATE_FILE_NAME = Path.of(AgentConstants.POOL_STATE_FILE).getFileName().toString();
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -36,6 +36,7 @@ public final class QwenProfilePool {
     private final Path stateFile;
     private final List<QwenAccount> accounts = new ArrayList<>();
     private int currentIndex = 0;
+    private int reviewerIndex = -1;
 
     public QwenProfilePool(Path storeRoot) {
         this.storeRoot = storeRoot.toAbsolutePath().normalize();
@@ -49,11 +50,12 @@ public final class QwenProfilePool {
     public synchronized void load() {
         accounts.clear();
         currentIndex = 0;
+        reviewerIndex = -1;
         if (!Files.isRegularFile(stateFile)) return;
         try {
             JsonNode root = MAPPER.readTree(Files.readString(stateFile, StandardCharsets.UTF_8));
             int version = root.path("schemaVersion").asInt(0);
-            if (version != SCHEMA_VERSION) AppLogger.warn("QwenProfilePool.load: unexpected schemaVersion=" + version);
+            if (version != SCHEMA_VERSION && version != 1) AppLogger.warn("QwenProfilePool.load: unexpected schemaVersion=" + version);
             for (JsonNode node : root.path("accounts")) {
                 accounts.add(new QwenAccount(node.path("nickname").asText(""), node.path("dirName").asText(""),
                         node.path("executorGenerations").asInt(0), node.path("reviewerGenerations").asInt(0),
@@ -61,10 +63,14 @@ public final class QwenProfilePool {
             }
             int idx = root.path("currentIndex").asInt(0);
             if (idx >= 0 && idx < accounts.size()) currentIndex = idx;
+            int storedReviewer = root.path("reviewerIndex").asInt(-1);
+            if (version == 1) storedReviewer = reviewerIndex(currentIndex, accounts.size());
+            reviewerIndex = resolveReviewerIndex(currentIndex, storedReviewer);
         } catch (IOException e) {
             AppLogger.warn("QwenProfilePool.load failed: " + e.getMessage());
             accounts.clear();
             currentIndex = 0;
+            reviewerIndex = -1;
         }
     }
 
@@ -74,6 +80,7 @@ public final class QwenProfilePool {
             ObjectNode root = MAPPER.createObjectNode();
             root.put("schemaVersion", SCHEMA_VERSION);
             root.put("currentIndex", currentIndex);
+            root.put("reviewerIndex", reviewerIndex);
             ArrayNode arr = root.putArray("accounts");
             for (QwenAccount account : accounts) {
                 ObjectNode node = arr.addObject();
@@ -102,6 +109,17 @@ public final class QwenProfilePool {
 
     public synchronized int currentIndex() {
         return currentIndex;
+    }
+
+    public synchronized int reviewerIndex() {
+        return reviewerIndex;
+    }
+
+    /** Step 2.4.2: reviewer instance account, always distinct from the executor current account. */
+    public synchronized QwenAccount reviewerAccount() {
+        int idx = resolveReviewerIndex(currentIndex, reviewerIndex);
+        if (idx < 0) return null;
+        return accounts.get(idx);
     }
 
     public synchronized QwenAccount current() {
@@ -135,6 +153,7 @@ public final class QwenProfilePool {
             return false;
         }
         accounts.add(insertIndex(currentIndex, accounts.size()), new QwenAccount(key, dirName, 0, 0, 0L));
+        reviewerIndex = resolveReviewerIndex(currentIndex, reviewerIndex);
         save();
         return true;
     }
@@ -142,7 +161,20 @@ public final class QwenProfilePool {
     public synchronized void advance() {
         if (accounts.isEmpty()) return;
         currentIndex = nextIndex(currentIndex, accounts.size());
+        reviewerIndex = resolveReviewerIndex(currentIndex, reviewerIndex);
         save();
+    }
+
+    /**
+     * Step 2.4.2: rotate the reviewer position without moving the executor account. Returns false
+     * when no third account exists (R2-I), which is the cooldown-pause and add-account signal.
+     */
+    public synchronized boolean advanceReviewer() {
+        int idx = nextReviewerIndex(currentIndex, reviewerIndex, accounts.size());
+        if (idx < 0) return false;
+        reviewerIndex = idx;
+        save();
+        return true;
     }
 
     public synchronized void setExecutorGenerations(String nickname, int value) {
@@ -224,6 +256,7 @@ public final class QwenProfilePool {
         for (int ii = 0; ii < accounts.size(); ii++) {
             if (accounts.get(ii).dirName().equals(dirName)) {
                 currentIndex = ii;
+                reviewerIndex = resolveReviewerIndex(currentIndex, reviewerIndex);
                 save();
                 AppLogger.info("QwenProfilePool.makeCurrent: " + dirName + " is now the executor current account");
                 return true;
@@ -237,6 +270,18 @@ public final class QwenProfilePool {
         if (nickname == null) return -1;
         for (int ii = 0; ii < accounts.size(); ii++) {
             if (accounts.get(ii).nickname().equals(nickname)) return ii;
+        }
+        return -1;
+    }
+
+    private int resolveReviewerIndex(int executorIndex, int preferred) {
+        int size = accounts.size();
+        if (size < 2) return -1;
+        if (preferred >= 0 && preferred < size && preferred != executorIndex) return preferred;
+        int candidate = nextReviewerIndex(executorIndex, preferred, size);
+        if (candidate >= 0) return candidate;
+        for (int ii = 0; ii < size; ii++) {
+            if (ii != executorIndex) return ii;
         }
         return -1;
     }
@@ -281,5 +326,17 @@ public final class QwenProfilePool {
     static int reviewerIndex(int current, int size) {
         if (size < 2) return -1;
         return nextIndex(current, size);
+    }
+
+    /** Step 2.4.2: next reviewer position skipping the executor index; -1 below three accounts. */
+    static int nextReviewerIndex(int executorIndex, int reviewerIndex, int size) {
+        if (size < 3) return -1;
+        int base = reviewerIndex;
+        if (base < 0 || base >= size) base = executorIndex;
+        for (int step = 1; step <= size; step++) {
+            int candidate = (base + step) % size;
+            if (candidate != executorIndex) return candidate;
+        }
+        return -1;
     }
 }

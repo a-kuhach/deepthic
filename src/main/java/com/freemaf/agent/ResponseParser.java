@@ -99,6 +99,10 @@ public final class ResponseParser {
 
     }
 
+    /**
+     * D50: CONFIRM travels inside exactly one fenced PowerShell block, bare or Write-Output wrapped,
+     * with zero START markers. The fence-less bare-line acceptance is removed (S2 chunk 2, step 2.4.6).
+     */
     public static boolean isValidMigrationConfirm(String raw) {
         if (raw == null || raw.isBlank()) return false;
         String stripped = stripRoleTag(raw);
@@ -107,13 +111,25 @@ public final class ResponseParser {
         if (trimmed.isEmpty()) return false;
         long fenceCount = trimmed.lines()
                 .filter(line -> line.strip().startsWith(FENCE)).count();
-        if (fenceCount != 0L) return false;
+        if (fenceCount != 2L) return false;
+        if (!trimmed.startsWith(FENCE) || !trimmed.endsWith(FENCE)) return false;
+        String body = extractScript(trimmed);
+        if (body == null || body.isBlank()) return false;
         int startCount = 0;
         int confirmCount = 0;
-        for (String line : trimmed.split("\\R", -1)) {
+        for (String line : body.split("\\R", -1)) {
             String t = line.strip();
-            if (t.startsWith("AGENT_SESSION_MIGRATE_START:") || t.equals("AGENT_SESSION_MIGRATE_START")) startCount++;
-            if (t.startsWith("AGENT_SESSION_MIGRATE_CONFIRM:") || t.equals("AGENT_SESSION_MIGRATE_CONFIRM")) confirmCount++;
+            String candidate = t;
+            if (candidate.toLowerCase().startsWith("write-output")) {
+                candidate = candidate.substring("write-output".length()).strip();
+                while (candidate.startsWith("\"") || candidate.startsWith("'")) candidate = candidate.substring(1);
+                while (candidate.endsWith("\"") || candidate.endsWith("'")) candidate = candidate.substring(0, candidate.length() - 1);
+                candidate = candidate.strip();
+            }
+            if (t.equals("AGENT_SESSION_MIGRATE_START") || t.startsWith("AGENT_SESSION_MIGRATE_START:")
+                    || candidate.equals("AGENT_SESSION_MIGRATE_START") || candidate.startsWith("AGENT_SESSION_MIGRATE_START:")) startCount++;
+            if (t.equals("AGENT_SESSION_MIGRATE_CONFIRM") || t.startsWith("AGENT_SESSION_MIGRATE_CONFIRM:")
+                    || candidate.equals("AGENT_SESSION_MIGRATE_CONFIRM") || candidate.startsWith("AGENT_SESSION_MIGRATE_CONFIRM:")) confirmCount++;
         }
         return confirmCount == 1 && startCount == 0;
     }
@@ -141,62 +157,118 @@ public final class ResponseParser {
         return false;
     }
 
-    /**
-     * Detects top-level raw marker lines (USER_MSG:/AGENT_PAUSE:/AGENT_STOP:/AGENT_DONE:/
-     * AGENT_SESSION_MIGRATE_START/AGENT_SESSION_MIGRATE_CONFIRM) that are not escaped by
-     * PowerShell here-strings or single-line comments.
-     *
-     * <p>Detection rule (unchanged from the pre-S1 implementation): a stripped line starts
-     * with any marker key. The only behavioral change is the exempt-line filter applied
-     * BEFORE the detection rule:</p>
-     * <ul>
-     *   <li>Here-string openers: a line whose LAST occurrence of {@code @'} or {@code @"}
-     *       is at end-of-operator position (nothing but whitespace after it) opens a here-string.
-     *       Mid-line occurrences (e.g. inside a double-quoted string) do NOT open a here-string.</li>
-     *   <li>Here-string terminators: a line whose FIRST two chars are {@code '@} (single-here)
-     *       or {@code "@} (double-here) closes the current here-string. Leading whitespace
-     *       prevents termination.</li>
-     *   <li>Content of an open here-string (including its terminator line) is exempt from
-     *       detection. An unclosed here-string is exempt to EOF.</li>
-     *   <li>Single-line comment: a stripped line starting with {@code #} is exempt.</li>
-     *   <li>Block comment {@code <# ... #>} is NOT exempt by state; however, its own {@code <#}
-     *       prefix means a marker embedded on the same line does not start with the marker,
-     *       so startsWith detection does not fire. A multi-line block comment whose marker
-     *       line begins at column 0 WILL fire (detection is startsWith).</li>
-     * </ul>
-     */
-    private static boolean containsRawMarkers(String text) {
-        if (text == null) return false;
-        int hereState = 0;
-        for (String line : text.split("\\R", -1)) {
-            String stripped = line.strip();
-            if (hereState != 0) {
-                if (hereState == 1 && line.startsWith("'@")) {
-                    hereState = 0;
-                } else if (hereState == 2 && line.startsWith("\"@")) {
-                    hereState = 0;
-                }
-                continue;
-            }
-            if (stripped.startsWith("#")) {
-                continue;
-            }
-            int p1 = line.lastIndexOf("@'");
-            int p2 = line.lastIndexOf("@\"");
-            int pos = Math.max(p1, p2);
-            if (pos >= 0 && line.substring(pos + 2).strip().isEmpty()) {
-                hereState = line.charAt(pos + 1) == '\'' ? 1 : 2;
-            }
-            if (stripped.startsWith("USER_MSG:") || stripped.startsWith("AGENT_PAUSE:")
-                    || stripped.startsWith("AGENT_STOP:") || stripped.startsWith("AGENT_DONE:")
-                    || stripped.startsWith("AGENT_SESSION_MIGRATE_START")
-                    || stripped.startsWith("AGENT_SESSION_MIGRATE_CONFIRM")) {
-                return true;
-            }
-        }
-        return false;
-    }
-    private static boolean looksLikePowerShell(String text) {
+    /**
+
+     * Detects top-level raw marker lines (USER_MSG:/AGENT_PAUSE:/AGENT_STOP:/AGENT_DONE:/
+
+     * AGENT_SESSION_MIGRATE_START/AGENT_SESSION_MIGRATE_CONFIRM) that are not escaped by
+
+     * PowerShell here-strings or single-line comments.
+
+     *
+
+     * <p>Detection rule (unchanged from the pre-S1 implementation): a stripped line starts
+
+     * with any marker key. The only behavioral change is the exempt-line filter applied
+
+     * BEFORE the detection rule:</p>
+
+     * <ul>
+
+     *   <li>Here-string openers: a line whose LAST occurrence of {@code @'} or {@code @"}
+
+     *       is at end-of-operator position (nothing but whitespace after it) opens a here-string.
+
+     *       Mid-line occurrences (e.g. inside a double-quoted string) do NOT open a here-string.</li>
+
+     *   <li>Here-string terminators: a line whose FIRST two chars are {@code '@} (single-here)
+
+     *       or {@code "@} (double-here) closes the current here-string. Leading whitespace
+
+     *       prevents termination.</li>
+
+     *   <li>Content of an open here-string (including its terminator line) is exempt from
+
+     *       detection. An unclosed here-string is exempt to EOF.</li>
+
+     *   <li>Single-line comment: a stripped line starting with {@code #} is exempt.</li>
+
+     *   <li>Block comment {@code <# ... #>} is NOT exempt by state; however, its own {@code <#}
+
+     *       prefix means a marker embedded on the same line does not start with the marker,
+
+     *       so startsWith detection does not fire. A multi-line block comment whose marker
+
+     *       line begins at column 0 WILL fire (detection is startsWith).</li>
+
+     * </ul>
+
+     */
+
+    private static boolean containsRawMarkers(String text) {
+
+        if (text == null) return false;
+
+        int hereState = 0;
+
+        for (String line : text.split("\\R", -1)) {
+
+            String stripped = line.strip();
+
+            if (hereState != 0) {
+
+                if (hereState == 1 && line.startsWith("'@")) {
+
+                    hereState = 0;
+
+                } else if (hereState == 2 && line.startsWith("\"@")) {
+
+                    hereState = 0;
+
+                }
+
+                continue;
+
+            }
+
+            if (stripped.startsWith("#")) {
+
+                continue;
+
+            }
+
+            int p1 = line.lastIndexOf("@'");
+
+            int p2 = line.lastIndexOf("@\"");
+
+            int pos = Math.max(p1, p2);
+
+            if (pos >= 0 && line.substring(pos + 2).strip().isEmpty()) {
+
+                hereState = line.charAt(pos + 1) == '\'' ? 1 : 2;
+
+            }
+
+            if (stripped.startsWith("USER_MSG:") || stripped.startsWith("AGENT_PAUSE:")
+
+                    || stripped.startsWith("AGENT_STOP:") || stripped.startsWith("AGENT_DONE:")
+
+                    || stripped.startsWith("AGENT_SESSION_MIGRATE_START")
+
+                    || stripped.startsWith("AGENT_SESSION_MIGRATE_CONFIRM")) {
+
+                return true;
+
+            }
+
+        }
+
+        return false;
+
+    }
+
+
+    private static boolean looksLikePowerShell(String text) {
 
         if (text.length() < 3) return false;
 

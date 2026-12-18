@@ -125,27 +125,37 @@ class ResponseParserTest {
 
 
     @Test
-    void migrationConfirmAcceptedWithoutFence() {
-        assertTrue(ResponseParser.isValidMigrationConfirm("AGENT_SESSION_MIGRATE_CONFIRM: ok"));
+    void migrationConfirmBareWithoutFenceIsRejected() {
+        assertFalse(ResponseParser.isValidMigrationConfirm("AGENT_SESSION_MIGRATE_CONFIRM: ok"));
+        assertFalse(ResponseParser.isValidMigrationConfirm("AGENT_SESSION_MIGRATE_CONFIRM"));
     }
 
     @Test
-    void migrationConfirmRejectedWhenFencePresent() {
-        assertFalse(ResponseParser.isValidMigrationConfirm("```" + System.lineSeparator()
-                + "AGENT_SESSION_MIGRATE_CONFIRM: ok" + System.lineSeparator() + "```"));
+    void migrationConfirmFencedFormIsAccepted() {
+        String fence = "```";
+        String wrapped = fence + System.lineSeparator()
+                + "Write-Output \"AGENT_SESSION_MIGRATE_CONFIRM: ok\"" + System.lineSeparator() + fence;
+        assertTrue(ResponseParser.isValidMigrationConfirm(wrapped));
+        String bareInside = fence + System.lineSeparator()
+                + "AGENT_SESSION_MIGRATE_CONFIRM: ok" + System.lineSeparator() + fence;
+        assertTrue(ResponseParser.isValidMigrationConfirm(bareInside));
     }
 
     @Test
     void migrationConfirmRejectedWhenStartAlsoPresent() {
-        String r = "AGENT_SESSION_MIGRATE_START: x" + System.lineSeparator()
-                + "AGENT_SESSION_MIGRATE_CONFIRM: y";
+        String fence = "```";
+        String r = fence + System.lineSeparator()
+                + "Write-Output \"AGENT_SESSION_MIGRATE_START: x\"" + System.lineSeparator()
+                + "Write-Output \"AGENT_SESSION_MIGRATE_CONFIRM: y\"" + System.lineSeparator() + fence;
         assertFalse(ResponseParser.isValidMigrationConfirm(r));
     }
 
     @Test
     void migrationConfirmRejectedWhenMultipleConfirms() {
-        String r = "AGENT_SESSION_MIGRATE_CONFIRM: a" + System.lineSeparator()
-                + "AGENT_SESSION_MIGRATE_CONFIRM: b";
+        String fence = "```";
+        String r = fence + System.lineSeparator()
+                + "Write-Output \"AGENT_SESSION_MIGRATE_CONFIRM: a\"" + System.lineSeparator()
+                + "Write-Output \"AGENT_SESSION_MIGRATE_CONFIRM: b\"" + System.lineSeparator() + fence;
         assertFalse(ResponseParser.isValidMigrationConfirm(r));
     }
 
@@ -371,6 +381,24 @@ class ResponseParserTest {
         String withRole = "[EXECUTOR]" + System.lineSeparator() + body;
         assertTrue(ResponseParser.isValidScript(withRole));
         org.junit.jupiter.api.Assertions.assertEquals(body, ResponseParser.extractScript(withRole));
+    }
+
+    @Test
+    void migrationConfirmFencedWithRoleTagIsAccepted() {
+        String fence = "```";
+        String r = "[EXECUTOR]" + System.lineSeparator() + fence + System.lineSeparator()
+                + "Write-Output \"AGENT_SESSION_MIGRATE_CONFIRM: ok\"" + System.lineSeparator() + fence;
+        assertTrue(ResponseParser.isValidMigrationConfirm(r));
+    }
+
+    @Test
+    void migrationConfirmRejectsFencedBlockWithoutConfirm() {
+        String fence = "```";
+        String r = fence + System.lineSeparator()
+                + "Write-Output \"USER_MSG: ok\"" + System.lineSeparator() + fence;
+        assertFalse(ResponseParser.isValidMigrationConfirm(r));
+        String single = fence + System.lineSeparator() + "Write-Output \"AGENT_SESSION_MIGRATE_CONFIRM: ok\"";
+        assertFalse(ResponseParser.isValidMigrationConfirm(single));
     }
 }
 
