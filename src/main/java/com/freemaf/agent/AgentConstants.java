@@ -2,15 +2,25 @@ package com.freemaf.agent;
 
 public final class AgentConstants {
 
+    // DECISION D9 + user order [j05:S2-2.3R6-AMEND-20261217_085057]: 10 min base, NOT the roadmap 5 min.
+    //   Measured Qwen thinking reached 657990 ms to the first packet. QwenSession adds ONE
+    //   streaming-aware extension while the stop button is present, so the ceiling is 1200000 ms.
+    //   Do not lower this to match MASTER_PLAN; that roadmap cell is superseded.
     public static final long GENERATION_TIMEOUT_MS = 600_000L;
     public static final long SCRIPT_TIMEOUT_MS = 120_000L;
     public static final long MIN_INTERVAL_MS = 1000L;
 
     // S3 derived prompt budgets: site cap D44, frozen stage values D52, WIP compaction threshold D46.
+    // DECISION D44 [j01] + D52 [j02]: 131072 is a CHARACTER cap measured from the site message.
+    //   Public Qwen docs use 131072 as a TOKEN figure; never conflate the two. This table is the
+    //   single source for every coupled budget; SAFE_CAP and MAX_TOTAL both read it.
     public static final int QWEN_REQUEST_CAP_CHARS = 131_072;
     public static final int PROMPT_SAFE_CAP_CHARS = 120_000;
     public static final int CONTEXT_PACK_MAX_CHARS = 60_000;
     public static final int PS_OUTPUT_LIMIT_CHARS = 50_000;
+    // DECISION D46 [j01]: WIP compaction threshold 50000 chars, and a WIP-size indicator travels
+    //   with EVERY message. The threshold must stay at or below CONTEXT_PACK_MAX_CHARS so a
+    //   threshold-sized WIP is deliverable whole under the S3 WIP-first allocation.
     public static final int WIP_COMPACTION_THRESHOLD_CHARS = 50_000;
     public static final int ATTACHMENTS_MAX_FILES = 20;
     public static final int ATTACHMENTS_MAX_SIZE_MB = 50;

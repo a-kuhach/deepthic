@@ -50,6 +50,11 @@ public final class CdpBootstrap {
     private boolean startEnsureLogin;
     private volatile java.util.function.Consumer<String> statusSink = null;
 
+    // DECISION D56 [j05:S2-CHUNK1-PLAN-AMEND-D56-20261216]: instance 1 hosts ONLY the EXECUTOR role;
+    //   only JUDGE and CODE_REVIEWER share instance 2. Distinct accounts and profile dirs are
+    //   required, and Play is BLOCKED below two accounts. Instances are created LAZILY at start(),
+    //   never in a constructor, because MainFrame builds this class at startup on an empty pool.
+    //   D5 + D16 [j01]: one counter per instance plus account; two tabs in one instance share it.
     private static final class Instance {
         final int port;
         final boolean executorRole;
@@ -254,6 +259,9 @@ public final class CdpBootstrap {
      * A genuinely foreign process is never killed: a named IOException reaches showStartError.
      * Bounded: at most PORT_FREE_ATTEMPTS kill attempts inside PORT_FREE_WAIT_MS.
      */
+    // DECISION R2 [j05:S2-2.3.3-CRUN-20261216_214735]: never show a port-busy YES/NO dialog. A
+    //   framework-owned leftover is killed by PID tree and the port polled until free; only a
+    //   genuinely foreign owner raises a named error. Ownership matches the profile store root.
     static void ensurePortAssignable(int port, Path profile) throws IOException {
         long deadline = System.currentTimeMillis() + PORT_FREE_WAIT_MS;
         long slice = PORT_FREE_WAIT_MS / PORT_FREE_ATTEMPTS;
@@ -817,6 +825,9 @@ public final class CdpBootstrap {
      * so BOTH per-instance counters and closedAtMs of THAT account are zeroed. The account being
      * left is never touched: step 2.4.7 preserves its accounting across migration and restart.
      */
+    // DECISION D59 [j06:S2-CHUNK2-2.4.1-20261218_062325]: closedAtMs is written when the counter of
+    //   EITHER instance reaches 30, because one account shares both model quotas. When a cooled-down
+    //   account is adopted, BOTH its counters and its closedAtMs reset, restarting its 24 h period.
     public synchronized void resetAccountQuota(String nickname) {
         if (activePool == null || nickname == null || nickname.isEmpty()) return;
         activePool.setExecutorGenerations(nickname, 0);

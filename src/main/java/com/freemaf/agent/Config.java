@@ -59,6 +59,9 @@ public final class Config {
         DEFAULTS.put("watchdog.script.timeout.seconds", "1800");
         DEFAULTS.put("watchdog.script.check.interval.ms", "1000");
         DEFAULTS.put("watchdog.script.warn.threshold.seconds", "1200");
+        // DECISION R5-N [j10:S5-CHUNK2-PLAN-ISSUED-20261219_111427]: KEEP-25 is frozen. This key and
+        //   its accessors stay even though the S2 engine no longer reads them; the legacy 100-counter
+        //   path is gone. Removing them is out of scope for this epic.
         DEFAULTS.put("session.executorMessageCount", "0");
         DEFAULTS.put("session.resumeAfterStop", "false");
         DEFAULTS.put("session.resumeAfterStopRole", "EXECUTOR");
@@ -135,6 +138,10 @@ java.util.List<String> obsolete = new java.util.ArrayList<>();
         }
     }
 
+    // DECISION R5-M [j10:S5-CHUNK2-PLAN-ISSUED-20261219_111427]: the three coupled keys are
+    //   normalized on EVERY load, idempotently, overwriting user-customised values. This
+    //   SUPERSEDES the S3 promotes-once clause. Values come from AgentConstants, not from here.
+    //   Bitwise OR assignment is required so all three always run; a short-circuit OR skips keys.
     private boolean normalizeKey(String key, String target) {
         String current = props.getProperty(key);
         if (target.equals(current)) return false;

@@ -79,9 +79,15 @@ public final class CdpQwen {
     private static final long EDIT_RESEND_ACCEPT_CAP_MS = 10000L;
 
     // S3 single-source send cap (D44, D52); the agent-package leg locks AutomationLoop.MAX_TOTAL.
+    // DECISION D52 [j02] via D44 [j01]: the safe cap derives from the 131072 site cap with an 11072
+    //   reserve covering variable composer normalisation loss (measured up to 524 chars), NOT a
+    //   fixed cap. Over-cap sends carry an explicit truncation marker, never a silent cut.
     static final int SAFE_CAP = AgentConstants.PROMPT_SAFE_CAP_CHARS;
 
     /** Service-stall regenerate cadence (2.3R12): five minutes of no progress on a retryable state. */
+    // DECISION R8 [j05:S2-R11-RECON-R12-AMEND]: while the site shows a retryable service error and
+    //   no generation is in flight, press regenerate every 5 minutes and keep waiting. Bounded
+    //   retries; never retry during a live generation or on a code-only answer.
     private static final long SERVICE_STALL_REGEN_INTERVAL_MS = 300_000L;
 
     /** Service-stall regenerate bound per waitForResponse call; a permanent outage still terminates. */
@@ -107,6 +113,10 @@ public final class CdpQwen {
     private volatile boolean netDiagSubscribed = false;
     private volatile long netDiagSendStartMs = 0L;
     private volatile int netDiagApiRequests = 0;
+    // DECISION R7 [j05:S2-2.3R8-CARRY-R7-20261217_103716]: a generation cancelled BEFORE it starts
+    //   consumes no site quota, so the empty dual generations must NOT decrement any counter.
+    //   This counts POST completions requests only (never /stop) and proves a NEW generation
+    //   started after an edit-resend; DOM settling alone is not proof.
     private volatile int netDiagGenerationRequests = 0;
     private Consumer<JsonNode> netReqHandler;
     private Consumer<JsonNode> netRespHandler;
@@ -1029,6 +1039,9 @@ int afterInsertLen = afterInsertText.length();
      * On success returns the clipboard body; on exhausted failure returns the clipboard sentinel.
      * Never reads the polluted and virtualized DOM text of a code block.
      */
+    // DECISION D35 + D34 [j01]: extraction is the per-block Copy button plus the OS clipboard under
+    //   the sentinel protocol. pre.innerText is polluted and virtualized and is NEVER a source.
+    //   Exactly one copyable block is required; the more-than-100-chars-after-block rule is dropped.
     public String readLastResponse() {
         int blocks = 0;
         int copies = 0;
@@ -1621,6 +1634,11 @@ int afterInsertLen = afterInsertText.length();
         }
     }
 
+    // DECISION R3 + user design order [j05:S2-2.3R5-AMEND-20261217_064018]: on dual detection press
+    //   STOP immediately, wait for the regenerate control under the LAST slot (filler render),
+    //   collapse via prefer, then edit-resend the last own message. Bounded at 2 cycles.
+    //   The prefer button enables only AFTER stop or after BOTH variants finish, so waiting for a
+    //   finished variant first is NOT viable. handleDualVariantsWaitFinish is the bounded fallback.
     private void handleDualVariants(long deadline, int[] resendCounter) {
         if (EmergencyStop.isStopped() || Thread.currentThread().isInterrupted()) {
             throw new IllegalStateException("handleDualVariants aborted by user stop or thread interrupt");
@@ -2352,6 +2370,9 @@ int afterInsertLen = afterInsertText.length();
      * site can still reject a drop with an error toast; the visibility waiter surfaces
      * that text instead of waiting out the cap.
      */
+    // DECISION user order [j04:S1-CHUNK2-REMED-CLOSURE-20261215_224022]: files attach by DRAG AND
+    //   DROP at the composer centre, as in the DeepSeek era. The chat-menu file picker is NOT used.
+    //   The idle-input DOM.setFileInputFiles path never attached on Qwen and was deleted.
     public void attachFile(Path path) throws CdpAttachException {
         if (path == null) {
             throw new CdpAttachException("validate", "path is null", null);

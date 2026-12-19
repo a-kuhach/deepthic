@@ -46,6 +46,9 @@ public final class QwenSession {
     private volatile boolean useReviewer = false;
     private volatile boolean regenerationForbidden = false;
     private volatile int nextGenerationNumber = 1;
+    // DECISION D29 + D30 [j01] and R2-F [j06:S2-CHUNK2-PLAN-ISSUED-20261218]: exactly TWO model
+    //   selections per account session - at open and before generation 16. A quota-driven switch
+    //   consumes the same scheduled slot, so no third selection occurs. No per-generation re-check.
     private volatile boolean scheduledModelSlotUsed = false;
     private volatile long lastSendTimeMs = 0L;
     private volatile SpeedMode speedMode = SpeedMode.INSTANT;
@@ -154,6 +157,14 @@ public final class QwenSession {
 
 
     
+// DECISIONS governing this method (journals under agent/project/wip/, catalog agent/project/WIP.md):
+//   D25 + D38 [j01]: the counter increments on SEND and on regeneration only, never on receive.
+//   R4 [j05:S2-2.3.3-CRUN-20261216_214735]: on a quota banner switch to Qwen3.8-Max and edit-resend
+//   the last own message; at most ONE fallback per call, then a named error, never a pause loop.
+//   R5 [j05:S2-2.3R.6-CRUN2]: a banner below the framework budget still means model exhaustion,
+//   so alignPhase raises the counter to the phase end and never lowers it.
+//   D9 + user order [j05:S2-2.3R6-AMEND-20261217_085057]: ONE extension while still in flight.
+//   Double exhaustion [j05:S2-2.3R10-AMEND-20261217_201622] is TERMINAL, never an edit-send loop.
 public AgentResponse getValidResponse(String prompt, List<File> files) throws Exception {
 
 
