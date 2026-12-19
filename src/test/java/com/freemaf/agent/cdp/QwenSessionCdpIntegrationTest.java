@@ -5,17 +5,9 @@ package com.freemaf.agent.cdp;
 
 import com.freemaf.agent.AgentResponse;
 
-import com.freemaf.agent.ClipboardService;
-
 import com.freemaf.agent.Config;
 
 import com.freemaf.agent.QwenSession;
-
-import com.freemaf.agent.InputSimulator;
-
-import com.freemaf.agent.PixelColorService;
-
-import com.freemaf.agent.WindowManager;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Disabled;
@@ -75,13 +67,7 @@ class QwenSessionCdpIntegrationTest {
 
         Config cfg = new Config();
 
-        InputSimulator input = new InputSimulator(cfg, new ClipboardService());
-
-        WindowManager wm = new WindowManager();
-
-        session = new QwenSession(cfg, input, new ClipboardService(),
-
-                new PixelColorService(), wm, bootstrap);
+        session = new QwenSession(cfg, bootstrap);
 
     }
 

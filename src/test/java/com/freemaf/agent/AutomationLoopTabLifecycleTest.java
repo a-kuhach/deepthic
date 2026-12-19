@@ -61,11 +61,9 @@ class AutomationLoopTabLifecycleTest {
 
         PowerShellExecutor psExec = Mockito.mock(PowerShellExecutor.class);
 
-        WindowManager wm = Mockito.mock(WindowManager.class);
-
         return new AutomationLoop(chatConsole, psConsole, statusMarker, promptQueue,
 
-                qwen, psExec, config, wm, bootstrap);
+                qwen, psExec, config, bootstrap);
 
     }
 

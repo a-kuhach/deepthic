@@ -5,7 +5,6 @@ package com.freemaf.agent;
 
 import com.freemaf.agent.winapi.WinApiService;
 import com.freemaf.agent.cdp.BothModelsExhaustedException;
-import com.sun.jna.Pointer;
 
 import javax.swing.SwingUtilities;
 
@@ -44,21 +43,13 @@ public final class AutomationLoop implements Runnable {
 
     private final Config config;
 
-    private final WindowManager windowManager;
-
     private final com.freemaf.agent.cdp.CdpBootstrap cdpBootstrap;
 
-    private Pointer executorHwnd;
-
     private volatile boolean executorContextRequired = true;
-
-    private Pointer reviewerHwnd;
 
     private String activeReviewerRole = null;
 
     private String pendingReviewerRole = null;
-
-    private final List<Pointer> excludes = new ArrayList<>();
 
     private volatile boolean paused = false;
 
@@ -91,199 +82,23 @@ public final class AutomationLoop implements Runnable {
 
     
 
-public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
-
-
-                          StatusMarker statusMarker, PromptQueue promptQueue,
-
-
-                          QwenSession qwenSession, PowerShellExecutor powerShellExecutor,
-
-
-                          Config config, WindowManager windowManager) {
-
-
-        this(chatConsole, psConsolePanel, statusMarker, promptQueue, qwenSession,
-
-
-             powerShellExecutor, config, windowManager, null);
-
-
-    }
-
-
-
-
-
     public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
-
-
                           StatusMarker statusMarker, PromptQueue promptQueue,
-
-
                           QwenSession qwenSession, PowerShellExecutor powerShellExecutor,
-
-
-                          Config config, WindowManager windowManager,
-
-
-                          com.freemaf.agent.cdp.CdpBootstrap cdpBootstrap) {
-
-
+                          Config config, com.freemaf.agent.cdp.CdpBootstrap cdpBootstrap) {
         this.chatConsole = chatConsole;
-
         this.psConsolePanel = psConsolePanel;
-
         this.statusMarkerInternal = statusMarker;
         this.statusMarker = new StatusMarker() {
             @Override public void setState(StatusMarker.State state) {
                 safeSetState(state);
             }
         };
-
         this.promptQueue = promptQueue;
-
         this.qwenSession = qwenSession;
-
         this.powerShellExecutor = powerShellExecutor;
-
         this.config = config;
-
-        this.windowManager = windowManager;
         this.cdpBootstrap = cdpBootstrap;
-
-        this.executorHwnd = windowManager.hwnd();
-
-        if (executorHwnd != null) excludes.add(executorHwnd);
-
-    }
-
-
-
-    public SessionDetector.SessionDecision bootstrapSession() throws Exception {
-
-        if (cdpBootstrap != null) {
-            WindowInfo fake = new WindowInfo(null, "cdp-executor", 0, 0, 1, 1);
-            debug("bootstrap: CDP mode, synthetic OPEN_NEW_CHAT");
-            return new SessionDetector.SessionDecision(SessionDetector.Decision.OPEN_NEW_CHAT, fake, fake, null, null);
-        }
-        SessionDetector.SessionDecision d = SessionDetector.detect(config.getWindowTitle(), config);
-
-        switch (d.decision()) {
-
-            case CONTINUE_OLD_SESSION -> {
-
-                this.executorHwnd = d.executorWindow().hwnd();
-
-                if (!excludes.contains(executorHwnd)) excludes.add(executorHwnd);
-
-                windowManager.select(d.executorWindow());
-
-                windowManager.activate();
-
-                config.setLastPhase("EXECUTOR");
-
-                debug("bootstrap: CONTINUE_OLD_SESSION hwnd=" + Pointer.nativeValue(executorHwnd));
-
-            }
-
-            case OPEN_NEW_CHAT -> {
-
-                appendSystem("Opening new Chrome window for executor...");
-
-                WindowInfo w = ChromeLauncher.launchNewWindow(config, excludes);
-
-                this.executorHwnd = w.hwnd();
-
-                if (!excludes.contains(executorHwnd)) excludes.add(executorHwnd);
-
-                windowManager.select(w);
-                w = applyWorkRectToNewWindow(w);
-                this.executorHwnd = w.hwnd();
-                if (!excludes.contains(this.executorHwnd)) excludes.add(this.executorHwnd);
-                windowManager.activate();
-                config.setLastManagedHwnd(w.hwndValue());
-
-                config.setLastManagedTitle(w.title());
-
-                config.setLastPhase("EXECUTOR");
-
-                config.setLastReviewerHwnd(0);
-
-                config.setLastReviewerTitle("");
-
-                config.setShiftActiveForHwnd(w.hwndValue(), true);
-                d = new SessionDetector.SessionDecision(SessionDetector.Decision.OPEN_NEW_CHAT, w, w, null, null);
-                                debug("bootstrap: OPEN_NEW_CHAT hwnd=" + Pointer.nativeValue(executorHwnd));
-
-            }
-
-            case RESUME_REVIEWER_SESSION -> {
-
-                this.reviewerHwnd = d.reviewerWindow().hwnd();
-
-                if (!excludes.contains(reviewerHwnd)) excludes.add(reviewerHwnd);
-
-                // executorHwnd restored from SessionDecision on RESUME_REVIEWER_SESSION
-                if (d.executorWindow() != null) {
-                    this.executorHwnd = d.executorWindow().hwnd();
-                    if (!excludes.contains(executorHwnd)) excludes.add(executorHwnd);
-                } else {
-                    AppLogger.warn("bootstrap RESUME_REVIEWER_SESSION: executor window is missing in SessionDecision");
-                }
-                this.activeReviewerRole = config.getLastPhase();
-
-                windowManager.select(d.reviewerWindow());
-
-                windowManager.activate();
-
-                promptQueue.add(d.recoveryMessage());
-
-                config.setLastReviewerHwnd(d.reviewerWindow().hwndValue());
-
-                config.setLastReviewerTitle(d.reviewerWindow().title());
-
-                debug("bootstrap: RESUME_REVIEWER_SESSION role=" + activeReviewerRole);
-
-            }
-
-            case RECOVER_NEW_EXECUTOR -> {
-
-                appendSystem("Opening new Chrome window for executor (session recovery)...");
-
-                WindowInfo w = ChromeLauncher.launchNewWindow(config, excludes);
-
-                this.executorHwnd = w.hwnd();
-
-                if (!excludes.contains(executorHwnd)) excludes.add(executorHwnd);
-
-                windowManager.select(w);
-                w = applyWorkRectToNewWindow(w);
-                this.executorHwnd = w.hwnd();
-                if (!excludes.contains(this.executorHwnd)) excludes.add(this.executorHwnd);
-                windowManager.activate();
-                config.setLastManagedHwnd(w.hwndValue());
-
-                config.setLastManagedTitle(w.title());
-
-                config.setLastPhase("EXECUTOR");
-
-                config.setLastReviewerHwnd(0);
-
-                config.setLastReviewerTitle("");
-
-                promptQueue.add(Prompt.user(d.recoveryMessage(), List.of()));
-
-                config.setShiftActiveForHwnd(w.hwndValue(), true);
-                d = new SessionDetector.SessionDecision(SessionDetector.Decision.RECOVER_NEW_EXECUTOR, w, w, null, d.recoveryMessage());
-                                debug("bootstrap: RECOVER_NEW_EXECUTOR hwnd=" + Pointer.nativeValue(executorHwnd));
-
-            }
-
-        }
-
-        return d;
-
     }
 
 
@@ -426,7 +241,6 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
     public void performSessionMigration(String commitLog) {
         
-        if (cdpBootstrap != null) {
             try { cdpBootstrap.closeReviewer(); }
             catch (Exception cex) { AppLogger.warn("performSessionMigration(CDP): closeReviewer failed: " + cex.getMessage()); }
             QwenProfilePool.QwenAccount target = cdpBootstrap.nextExecutorAccount();
@@ -490,86 +304,6 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
             warningPrependPending = false;
             executorContextRequired = true;
             return;
-        }
-        debug("performSessionMigration: begin (commitLog=" + (commitLog == null ? "none" : "present") + ")");
-        try {
-            long oldHwnd = config.getLastManagedHwnd();
-            if (oldHwnd != 0L && WinApiService.isWindow(oldHwnd)) {
-                List<Long> ignored = new ArrayList<>(config.getIgnoredHwnds());
-                if (!ignored.contains(oldHwnd)) ignored.add(oldHwnd);
-                config.setIgnoredHwnds(ignored);
-                WinApiService.closeWindow(oldHwnd);
-                long deadline = System.currentTimeMillis() + 5000L;
-                while (System.currentTimeMillis() < deadline && WinApiService.isWindow(oldHwnd)) {
-                    Thread.sleep(200L);
-                }
-            }
-            long oldRevHwnd = config.getLastReviewerHwnd();
-            if (oldRevHwnd != 0L && WinApiService.isWindow(oldRevHwnd)) {
-                List<Long> ignored = new ArrayList<>(config.getIgnoredHwnds());
-                if (!ignored.contains(oldRevHwnd)) ignored.add(oldRevHwnd);
-                config.setIgnoredHwnds(ignored);
-                WinApiService.closeWindow(oldRevHwnd);
-                long deadline = System.currentTimeMillis() + 5000L;
-                while (System.currentTimeMillis() < deadline && WinApiService.isWindow(oldRevHwnd)) {
-                    Thread.sleep(200L);
-                }
-            }
-            this.reviewerHwnd = null;
-            this.activeReviewerRole = null;
-            this.pendingReviewerRole = null;
-            this.excludes.clear();
-            appendSystem("Opening new Chrome window for executor (session migration)...");
-            WindowInfo w = ChromeLauncher.launchNewWindow(config, excludes);
-            this.executorHwnd = w.hwnd();
-            this.excludes.add(w.hwnd());
-            windowManager.select(w);
-            windowManager.activate();
-            int wxm = config.getInt("window.work.x", 50);
-            int wym = config.getInt("window.work.y", 50);
-            int wwm = config.getInt("window.work.width", 731);
-            int whm = config.getInt("window.work.height", 508);
-            if (!windowManager.setRect(wxm, wym, wwm, whm)) {
-                AppLogger.warn("performSessionMigration: setRect failed for new window");
-            } else {
-                AppLogger.info("performSessionMigration: window rect set to " + wxm + "," + wym + " " + wwm + "x" + whm);
-            }
-            Thread.sleep(200L);
-            WindowInfo refreshedM = WindowFinder.findByHwnd(w.hwndValue(), config.getWindowTitle()).orElse(null);
-            if (refreshedM != null) {
-                w = refreshedM;
-                this.executorHwnd = refreshedM.hwnd();
-                AppLogger.info("performSessionMigration: geometry refreshed to "
-                        + w.left() + "," + w.top() + " "
-                        + (w.right() - w.left()) + "x" + (w.bottom() - w.top()));
-            } else {
-                AppLogger.warn("performSessionMigration: could not refresh window geometry, using stale rect");
-            }
-            config.setLastManagedHwnd(w.hwndValue());
-            config.setLastManagedTitle(w.title());
-            config.setLastPhase("EXECUTOR");
-            config.setLastReviewerHwnd(0);
-            config.setLastReviewerTitle("");
-            config.setShiftActiveForHwnd(w.hwndValue(), true);
-            StringBuilder init = new StringBuilder();
-            if (commitLog != null && !commitLog.isBlank()) {
-                init.append("Результат завершающего коммита:").append(System.lineSeparator());
-                init.append(commitLog).append(System.lineSeparator()).append(System.lineSeparator());
-            }
-            init.append("Продолжи работу по WIP.md и MEMORY.md. Контекст передан в пакете.");
-            promptQueue.add(Prompt.user(init.toString(), List.of()));
-            awaitingMigrationConfirm = false;
-            migratingRole = null;
-            lastWarnedGeneration = 0;
-            pendingWarningGeneration = 0;
-            warningPrependPending = false;
-            executorContextRequired = true;
-            debug("performSessionMigration: done, new hwnd=" + w.hwndValue());
-        } catch (Exception e) {
-            AppLogger.warn("performSessionMigration failed: " + e.getMessage());
-            appendSystem("Session migration failed: " + e.getMessage());
-            statusMarker.setState(StatusMarker.State.STOPPED);
-        }
     }
 
 
@@ -678,7 +412,6 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
             synchronized (pauseMonitor) { pauseMonitor.notifyAll(); }
             return;
         }
-        reviewerHwnd = null;
         activeReviewerRole = role;
         pendingReviewerRole = null;
         awaitingMigrationConfirm = false;
@@ -874,71 +607,6 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
     boolean isWarningPrependPending() { return warningPrependPending; }
 
 
-    private WindowInfo applyWorkRectToNewWindow(WindowInfo w) throws InterruptedException {
-        int wx = config.getInt("window.work.x", 50);
-        int wy = config.getInt("window.work.y", 50);
-        int ww = config.getInt("window.work.width", 731);
-        int wh = config.getInt("window.work.height", 508);
-        if (!windowManager.setRect(wx, wy, ww, wh)) {
-            AppLogger.warn("applyWorkRectToNewWindow: setRect failed for hwnd=" + w.hwndValue());
-        } else {
-            AppLogger.info("applyWorkRectToNewWindow: rect set to " + wx + "," + wy + " " + ww + "x" + wh);
-        }
-        Thread.sleep(200L);
-        WindowInfo refreshed = WindowFinder.findByHwnd(w.hwndValue(), config.getWindowTitle()).orElse(null);
-        if (refreshed != null) {
-            AppLogger.info("applyWorkRectToNewWindow: geometry refreshed to "
-                    + refreshed.left() + "," + refreshed.top() + " "
-                    + (refreshed.right() - refreshed.left()) + "x"
-                    + (refreshed.bottom() - refreshed.top()));
-            return refreshed;
-        }
-        AppLogger.warn("applyWorkRectToNewWindow: could not refresh geometry, using stale rect");
-        return w;
-    }
-    private void persistExecutorState() {
-
-        if (executorHwnd == null) return;
-
-        long h = Pointer.nativeValue(executorHwnd);
-
-        config.setLastManagedHwnd(h);
-
-        WindowFinder.findByHwnd(h, config.getWindowTitle()).ifPresent(w -> config.setLastManagedTitle(w.title()));
-
-    }
-
-
-
-    private void persistReviewerState(String role) {
-
-        config.setLastPhase(role);
-
-        if (reviewerHwnd != null) {
-
-            long h = Pointer.nativeValue(reviewerHwnd);
-
-            config.setLastReviewerHwnd(h);
-
-            WindowFinder.findByHwnd(h, config.getWindowTitle()).ifPresent(w -> config.setLastReviewerTitle(w.title()));
-
-        }
-
-    }
-
-
-
-    private void persistExecutorPhase() {
-
-        config.setLastPhase("EXECUTOR");
-
-        config.setLastReviewerHwnd(0);
-
-        config.setLastReviewerTitle("");
-
-    }
-
-
 
     private void debug(String line) {
 
@@ -956,13 +624,6 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
     public void resetExecutorContext() {
 
-        // executorHwnd refreshed from WindowManager after a recovery handoff
-        Pointer currentExecutor = windowManager.hwnd();
-        if (currentExecutor != null) {
-            this.executorHwnd = currentExecutor;
-            if (!excludes.contains(currentExecutor)) excludes.add(currentExecutor);
-            AppLogger.info("AutomationLoop: executorHwnd refreshed from WindowManager hwnd=" + Pointer.nativeValue(currentExecutor));
-        }
         this.executorContextRequired = true;
 
         AppLogger.info("AutomationLoop: executorContextRequired reset to true");
@@ -990,81 +651,24 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
 
     private void closeReviewerIfOpen() throws InterruptedException {
-        if (cdpBootstrap != null) {
-            cdpBootstrap.closeReviewer();
-            reviewerHwnd = null;
-            return;
-        }
-
-        if (reviewerHwnd == null) return;
-
-        Pointer target = reviewerHwnd;
-
-        reviewerHwnd = null;
-
-        excludes.remove(target);
-
-        WindowInfo wi = new WindowInfo(target, "", 0, 0, 0, 0);
-
-        ChromeLauncher.closeWindow(wi);
-
-        persistExecutorPhase();
-
+        cdpBootstrap.closeReviewer();
     }
 
 
 
     private void switchToExecutor() throws InterruptedException {
-        if (cdpBootstrap != null) {
-            cdpBootstrap.closeReviewer();
-            cdpBootstrap.activateExecutor();
-            reviewerHwnd = null;
-            return;
-        }
-        closeReviewerIfOpen();
-
-        if (executorHwnd != null) {
-
-            windowManager.selectByHwnd(executorHwnd);
-
-            windowManager.activate();
-
-            Thread.sleep(200L);
-
-        }
-
+        cdpBootstrap.closeReviewer();
+        cdpBootstrap.activateExecutor();
     }
 
 
 
     private void openReviewerWindow(String role) throws Exception {
-        if (cdpBootstrap != null) {
-            cdpBootstrap.closeReviewer();
-            cdpBootstrap.openReviewer();
-            cdpBootstrap.activateReviewer();
-            reviewerHwnd = null;
-            activeReviewerRole = role;
-            debug("opened reviewer via CDP role=" + role);
-            return;
-        }
-
-        closeReviewerIfOpen();
-
-        appendSystem("Opening new Chrome window for review role...");
-
-        WindowInfo win = qwenSession.openNewWindow(excludes);
-
-        reviewerHwnd = win.hwnd();
-
-        excludes.add(reviewerHwnd);
-        config.setShiftActiveForHwnd(win.hwndValue(), true);
-
-        debug("opened reviewer window hwnd=" + Pointer.nativeValue(reviewerHwnd)
-
-                + " title=" + win.title());
-
-        persistReviewerState(role);
-
+        cdpBootstrap.closeReviewer();
+        cdpBootstrap.openReviewer();
+        cdpBootstrap.activateReviewer();
+        activeReviewerRole = role;
+        debug("opened reviewer via CDP role=" + role);
     }
 
     /**
@@ -1090,10 +694,6 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
     @Override
 
     public void run() {
-
-        debug("AutomationLoop started, executorHwnd="
-
-                + (executorHwnd == null ? "null" : Pointer.nativeValue(executorHwnd)));
 
         // C6 fix A: clear the stale persisted counter and migration flags before the first prompt.
         resetMigrationStateForFreshRun();
@@ -1244,15 +844,6 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
 
 
-                debug("send prompt (executorHwnd="
-
-                        + (executorHwnd == null ? "null" : Pointer.nativeValue(executorHwnd))
-
-                        + ", reviewerHwnd="
-
-                        + (reviewerHwnd == null ? "null" : Pointer.nativeValue(reviewerHwnd))
-
-                        + ") length=" + prompt.length());
 
                 prompt = injectMigrationWarningIfNeeded(prompt);
                 qwenSession.setAwaitingMigrationConfirm(awaitingMigrationConfirm);
@@ -1947,8 +1538,6 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
                             + "No USER_MSG and no AGENT_PAUSE. Without a fenced block the answer cannot be copied and is rejected.";
                 }
                 promptQueue.add(followUp);
-
-                if ("EXECUTOR".equals(responseRole)) persistExecutorState();
 
                 debug("routed " + responseRole + " -> EXECUTOR");
 

@@ -3,10 +3,6 @@ package com.freemaf.agent;
 
 
 
-import com.freemaf.agent.winapi.WinApiService;
-
-import com.sun.jna.Pointer;
-
 import org.junit.jupiter.api.AfterEach;
 
 import org.junit.jupiter.api.Test;
@@ -29,8 +25,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static org.mockito.ArgumentMatchers.any;
-
-import static org.mockito.ArgumentMatchers.anyList;
 
 import static org.mockito.ArgumentMatchers.anyLong;
 
@@ -104,18 +98,6 @@ class AutomationLoopSessionMigrationTest {
 
 
 
-    private static WindowManager mockWindowManager() {
-
-        WindowManager wm = mock(WindowManager.class);
-
-        when(wm.hwnd()).thenReturn(null);
-
-        return wm;
-
-    }
-
-
-
     private AutomationLoop newLoopWithBoot(Config c, com.freemaf.agent.cdp.CdpBootstrap boot) {
         return new AutomationLoop(
                 mock(ChatConsole.class),
@@ -125,30 +107,11 @@ class AutomationLoopSessionMigrationTest {
                 mock(QwenSession.class),
                 mock(PowerShellExecutor.class),
                 c,
-                mockWindowManager(),
                 boot);
     }
 
     private AutomationLoop newLoop(Config c) {
-
-        return new AutomationLoop(
-
-                mock(ChatConsole.class),
-
-                mock(ConsolePanel.class),
-
-                mock(StatusMarker.class),
-
-                mock(PromptQueue.class),
-
-                mock(QwenSession.class),
-
-                mock(PowerShellExecutor.class),
-
-                c,
-
-                mockWindowManager());
-
+        return newLoopWithBoot(c, mock(com.freemaf.agent.cdp.CdpBootstrap.class));
     }
 
 
@@ -284,206 +247,6 @@ class AutomationLoopSessionMigrationTest {
     }
 
 
-
-
-
-
-
-    @Test
-
-    void performSessionMigrationClosesOldAndPreservesQuota() throws Exception {
-
-        Config c = newConfig();
-
-        c.setLastManagedHwnd(100L);
-
-        c.setLastPhase("EXECUTOR");
-
-        c.setExecutorMessageCount(42L);
-
-
-
-        try (MockedStatic<WinApiService> wa = mockStatic(WinApiService.class);
-
-             MockedStatic<ChromeLauncher> cl = mockStatic(ChromeLauncher.class)) {
-
-            final boolean[] closed = { false };
-
-            wa.when(() -> WinApiService.isWindow(100L)).thenAnswer(inv -> !closed[0]);
-
-            wa.when(() -> WinApiService.closeWindow(100L)).thenAnswer(inv -> {
-
-                closed[0] = true;
-
-                return null;
-
-            });
-
-
-
-            WindowInfo newWin = new WindowInfo(new Pointer(999L), "DeepSeek - migrated", 0, 0, 100, 100);
-
-            cl.when(() -> ChromeLauncher.launchNewWindow(any(Config.class), anyList())).thenReturn(newWin);
-
-
-
-            AutomationLoop loop = newLoop(c);
-
-            loop.performSessionMigration("commit log");
-
-
-
-            wa.verify(() -> WinApiService.closeWindow(100L), times(1));
-
-            assertEquals(999L, c.getLastManagedHwnd());
-
-            assertEquals("DeepSeek - migrated", c.getLastManagedTitle());
-
-            assertEquals("EXECUTOR", c.getLastPhase());
-
-            assertEquals(0L, c.getLastReviewerHwnd());
-
-            assertEquals(42L, c.getExecutorMessageCount(), "migration must not reset the persisted counter");
-
-            assertTrue(c.getIgnoredHwnds().contains(100L));
-
-            assertFalse(loop.isAwaitingMigrationConfirm());
-
-            assertFalse(loop.isWarningInjected());
-
-        }
-
-    }
-
-
-
-    @Test
-
-    void openNewChatPreservesPersistedCounter() throws Exception {
-
-        Config c = newConfig();
-
-        c.setExecutorMessageCount(77L);
-
-
-
-        try (MockedStatic<SessionDetector> sd = mockStatic(SessionDetector.class);
-
-             MockedStatic<ChromeLauncher> cl = mockStatic(ChromeLauncher.class)) {
-
-            SessionDetector.SessionDecision d = new SessionDetector.SessionDecision(
-
-                    SessionDetector.Decision.OPEN_NEW_CHAT, null, null, null, null);
-
-            sd.when(() -> SessionDetector.detect(anyString(), any(Config.class))).thenReturn(d);
-
-
-
-            WindowInfo newWin = new WindowInfo(new Pointer(555L), "DeepSeek - new", 0, 0, 100, 100);
-
-            cl.when(() -> ChromeLauncher.launchNewWindow(any(Config.class), anyList())).thenReturn(newWin);
-
-
-
-            AutomationLoop loop = newLoop(c);
-
-            loop.bootstrapSession();
-
-
-
-            assertEquals(77L, c.getExecutorMessageCount());
-
-        }
-
-    }
-
-
-
-    @Test
-
-    void resumeReviewerSessionPreservesCounter() throws Exception {
-
-        Config c = newConfig();
-
-        c.setExecutorMessageCount(77L);
-
-        c.setLastPhase("JUDGE");
-
-
-
-        try (MockedStatic<SessionDetector> sd = mockStatic(SessionDetector.class)) {
-
-            WindowInfo execWin = new WindowInfo(new Pointer(100L), "DeepSeek - work", 0, 0, 100, 100);
-
-            WindowInfo revWin = new WindowInfo(new Pointer(200L), "DeepSeek - judge", 0, 0, 100, 100);
-
-            SessionDetector.SessionDecision d = new SessionDetector.SessionDecision(
-
-                    SessionDetector.Decision.RESUME_REVIEWER_SESSION,
-
-                    revWin, execWin, revWin, "resume judge");
-
-            sd.when(() -> SessionDetector.detect(anyString(), any(Config.class))).thenReturn(d);
-
-
-
-            AutomationLoop loop = newLoop(c);
-
-            loop.bootstrapSession();
-
-
-
-            assertEquals(77L, c.getExecutorMessageCount());
-
-        }
-
-    }
-
-
-
-    @Test
-
-    void recoverNewExecutorPreservesPersistedCounter() throws Exception {
-
-        Config c = newConfig();
-
-        c.setExecutorMessageCount(77L);
-
-        c.setLastPhase("JUDGE");
-
-
-
-        try (MockedStatic<SessionDetector> sd = mockStatic(SessionDetector.class);
-
-             MockedStatic<ChromeLauncher> cl = mockStatic(ChromeLauncher.class)) {
-
-            SessionDetector.SessionDecision d = new SessionDetector.SessionDecision(
-
-                    SessionDetector.Decision.RECOVER_NEW_EXECUTOR, null, null, null, "recover");
-
-            sd.when(() -> SessionDetector.detect(anyString(), any(Config.class))).thenReturn(d);
-
-
-
-            WindowInfo newWin = new WindowInfo(new Pointer(777L), "DeepSeek - rec", 0, 0, 100, 100);
-
-            cl.when(() -> ChromeLauncher.launchNewWindow(any(Config.class), anyList())).thenReturn(newWin);
-
-
-
-            AutomationLoop loop = newLoop(c);
-
-            loop.bootstrapSession();
-
-
-
-            assertEquals(77L, c.getExecutorMessageCount());
-
-        }
-
-    }
-
-
     // ---- S2.2 REJECT-CORRECTION / JUDGE 2c: R8 layering (Fix-B role guard must survive AUD-39 fix) ----
 
     private static String extractRawRoleMarkerReflect(String script) throws Exception {
@@ -580,7 +343,7 @@ class AutomationLoopSessionMigrationTest {
         StatusMarker marker = mock(StatusMarker.class);
         PromptQueue queue = mock(PromptQueue.class);
         AutomationLoop loop = new AutomationLoop(chat, mock(ConsolePanel.class), marker, queue,
-                mock(QwenSession.class), mock(PowerShellExecutor.class), cfg, mockWindowManager());
+                mock(QwenSession.class), mock(PowerShellExecutor.class), cfg, mock(com.freemaf.agent.cdp.CdpBootstrap.class));
         org.mockito.Mockito.clearInvocations(chat, marker, queue);
         com.freemaf.agent.cdp.BothModelsExhaustedException bme =
                 new com.freemaf.agent.cdp.BothModelsExhaustedException("quota banner persists", "Thirty");
@@ -606,7 +369,7 @@ class AutomationLoopSessionMigrationTest {
         PromptQueue queue = mock(PromptQueue.class);
         QwenSession session = mock(QwenSession.class);
         AutomationLoop loop = new AutomationLoop(chat, mock(ConsolePanel.class), marker, queue,
-                session, mock(PowerShellExecutor.class), cfg, mockWindowManager());
+                session, mock(PowerShellExecutor.class), cfg, mock(com.freemaf.agent.cdp.CdpBootstrap.class));
         Field warn = AutomationLoop.class.getDeclaredField("lastWarnedGeneration");
         warn.setAccessible(true);
         warn.setInt(loop, 28);
@@ -644,7 +407,7 @@ class AutomationLoopSessionMigrationTest {
         QwenSession session = mock(QwenSession.class);
         AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
                 mock(StatusMarker.class), mock(PromptQueue.class), session,
-                mock(PowerShellExecutor.class), cfg, mockWindowManager());
+                mock(PowerShellExecutor.class), cfg, mock(com.freemaf.agent.cdp.CdpBootstrap.class));
         Field warn = AutomationLoop.class.getDeclaredField("lastWarnedGeneration");
         warn.setAccessible(true);
         warn.setInt(loop, 28);
@@ -692,7 +455,7 @@ class AutomationLoopSessionMigrationTest {
         PromptQueue queue = mock(PromptQueue.class);
         AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
                 mock(StatusMarker.class), queue, mock(QwenSession.class),
-                mock(PowerShellExecutor.class), c, mockWindowManager(), boot);
+                mock(PowerShellExecutor.class), c, boot);
         Method seam = AutomationLoop.class.getDeclaredMethod("handleMigrationZoneRejected",
                 MigrationZoneRejectedException.class);
         seam.setAccessible(true);
@@ -709,7 +472,7 @@ class AutomationLoopSessionMigrationTest {
         StatusMarker marker = mock(StatusMarker.class);
         AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
                 marker, queue, mock(QwenSession.class),
-                mock(PowerShellExecutor.class), c, mockWindowManager(), boot);
+                mock(PowerShellExecutor.class), c, boot);
         org.mockito.Mockito.clearInvocations(marker, queue);
         Method seam = AutomationLoop.class.getDeclaredMethod("handleMigrationZoneRejected",
                 MigrationZoneRejectedException.class);
@@ -730,7 +493,7 @@ class AutomationLoopSessionMigrationTest {
         PromptQueue queue = mock(PromptQueue.class);
         AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
                 mock(StatusMarker.class), queue, mock(QwenSession.class), mock(PowerShellExecutor.class),
-                c, mockWindowManager(), boot);
+                c, boot);
         loop.recognizeMigrationStart(List.of(startEvent()), "JUDGE");
         try (MockedStatic<SystemInstructionProvider> sip = mockStatic(SystemInstructionProvider.class)) {
             sip.when(() -> SystemInstructionProvider.getMinimalFormatRules()).thenReturn("RULES");
@@ -749,7 +512,7 @@ class AutomationLoopSessionMigrationTest {
         PromptQueue queue = mock(PromptQueue.class);
         AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
                 mock(StatusMarker.class), queue, mock(QwenSession.class), mock(PowerShellExecutor.class),
-                c, mockWindowManager(), boot);
+                c, boot);
         loop.recognizeMigrationStart(List.of(startEvent()), "EXECUTOR");
         loop.reRequestMigrationConfirm("getValidResponse failed: test");
         assertFalse(loop.isAwaitingMigrationConfirm(), "await flag must clear at the budget deadline");
@@ -766,7 +529,7 @@ class AutomationLoopSessionMigrationTest {
         StatusMarker marker = mock(StatusMarker.class);
         AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
                 marker, queue, mock(QwenSession.class), mock(PowerShellExecutor.class),
-                c, mockWindowManager(), boot);
+                c, boot);
         org.mockito.Mockito.clearInvocations(marker, queue);
         loop.performSessionMigration(null);
         verify(boot, times(1)).closeReviewer();
@@ -827,7 +590,7 @@ class AutomationLoopSessionMigrationTest {
             PromptQueue queue = mock(PromptQueue.class);
             AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
                     mock(StatusMarker.class), queue, mock(QwenSession.class),
-                    mock(PowerShellExecutor.class), newConfig(), mockWindowManager(), boot);
+                    mock(PowerShellExecutor.class), newConfig(), boot);
             loop.performSessionMigration(null);
             QwenProfilePool.QwenAccount left = null;
             for (QwenProfilePool.QwenAccount a : pool.accounts()) {
@@ -857,7 +620,7 @@ class AutomationLoopSessionMigrationTest {
         PromptQueue queue = mock(PromptQueue.class);
         AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
                 mock(StatusMarker.class), queue, mock(QwenSession.class), mock(PowerShellExecutor.class),
-                cfg, mockWindowManager(), boot);
+                cfg, boot);
         try (MockedStatic<SystemInstructionProvider> sip = mockStatic(SystemInstructionProvider.class)) {
             sip.when(() -> SystemInstructionProvider.getMinimalFormatRules()).thenReturn("RULES");
             sip.when(() -> SystemInstructionProvider.getReviewerRules("JUDGE")).thenReturn("JUDGE_RULES");
@@ -903,7 +666,7 @@ class AutomationLoopSessionMigrationTest {
         PromptQueue queue = mock(PromptQueue.class);
         AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
                 mock(StatusMarker.class), queue, mock(QwenSession.class), mock(PowerShellExecutor.class),
-                c, mockWindowManager(), boot);
+                c, boot);
         java.lang.reflect.Method seam = AutomationLoop.class.getDeclaredMethod("handleMigrationZoneRejected",
                 MigrationZoneRejectedException.class);
         seam.setAccessible(true);
@@ -924,7 +687,7 @@ class AutomationLoopSessionMigrationTest {
         PromptQueue queue = mock(PromptQueue.class);
         AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
                 mock(StatusMarker.class), queue, mock(QwenSession.class), mock(PowerShellExecutor.class),
-                c, mockWindowManager(), boot);
+                c, boot);
         loop.recognizeMigrationStart(List.of(startEvent()), "EXECUTOR");
         loop.reRequestMigrationConfirm("getValidResponse failed: deadline missed");
         verify(boot, times(1)).relaunchExecutorOnCurrentProfile();
@@ -940,7 +703,7 @@ class AutomationLoopSessionMigrationTest {
         PromptQueue q1 = mock(PromptQueue.class);
         AutomationLoop l1 = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
                 mock(StatusMarker.class), q1, mock(QwenSession.class), mock(PowerShellExecutor.class),
-                newConfig(), mockWindowManager(), b1);
+                newConfig(), b1);
         try (MockedStatic<SystemInstructionProvider> sip = mockStatic(SystemInstructionProvider.class)) {
             sip.when(() -> SystemInstructionProvider.getMinimalFormatRules()).thenReturn("RULES");
             l1.handleDroppedSession("tab closed");
@@ -954,7 +717,7 @@ class AutomationLoopSessionMigrationTest {
         PromptQueue q2 = mock(PromptQueue.class);
         AutomationLoop l2 = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
                 mock(StatusMarker.class), q2, mock(QwenSession.class), mock(PowerShellExecutor.class),
-                newConfig(), mockWindowManager(), b2);
+                newConfig(), b2);
         l2.handleDroppedSession("tab closed");
         verify(b2, times(1)).relaunchExecutorOnCurrentProfile();
         verify(q2, org.mockito.Mockito.never()).addDirect(anyString());
@@ -984,7 +747,7 @@ class AutomationLoopSessionMigrationTest {
         StatusMarker marker = mock(StatusMarker.class);
         AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
                 marker, queue, mock(QwenSession.class), mock(PowerShellExecutor.class),
-                c, mockWindowManager(), boot);
+                c, boot);
         org.mockito.Mockito.clearInvocations(marker, queue, pool);
         loop.performSessionMigration(null);
         assertTrue(loop.isPaused());
@@ -1025,7 +788,7 @@ class AutomationLoopSessionMigrationTest {
         PromptQueue queue = mock(PromptQueue.class);
         AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
                 mock(StatusMarker.class), queue, mock(QwenSession.class), mock(PowerShellExecutor.class),
-                c, mockWindowManager(), boot);
+                c, boot);
         loop.performSessionMigration(null);
         assertFalse(loop.isPaused());
         assertEquals("", loop.cooldownTargetNickname());
@@ -1046,7 +809,7 @@ class AutomationLoopSessionMigrationTest {
         StatusMarker marker = mock(StatusMarker.class);
         AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
                 marker, queue, mock(QwenSession.class), mock(PowerShellExecutor.class),
-                c, mockWindowManager(), boot);
+                c, boot);
         org.mockito.Mockito.clearInvocations(marker, queue);
         loop.performReviewerMigration("JUDGE");
         assertTrue(loop.isPaused());

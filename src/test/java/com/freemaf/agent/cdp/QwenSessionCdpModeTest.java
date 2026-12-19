@@ -3,17 +3,9 @@ package com.freemaf.agent.cdp;
 
 
 
-import com.freemaf.agent.ClipboardService;
-
 import com.freemaf.agent.Config;
 
 import com.freemaf.agent.QwenSession;
-
-import com.freemaf.agent.InputSimulator;
-
-import com.freemaf.agent.PixelColorService;
-
-import com.freemaf.agent.WindowManager;
 import com.freemaf.agent.GenerationBudget;
 import com.freemaf.agent.QwenProfilePool;
 
@@ -23,13 +15,9 @@ import org.mockito.Mockito;
 
 
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
-
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static org.mockito.Mockito.verify;
-
-import static org.mockito.Mockito.verifyNoInteractions;
 
 import static org.mockito.Mockito.when;
 
@@ -45,14 +33,6 @@ class QwenSessionCdpModeTest {
 
         Config config = Mockito.mock(Config.class);
 
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
-
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
 
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
@@ -63,118 +43,13 @@ class QwenSessionCdpModeTest {
 
 
 
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
 
         session.sendPrompt("hello");
 
         verify(cdpQwen).sendMessage("hello");
 
-        verifyNoInteractions(inputSimulator);
-
     }
-
-
-
-    @Test
-
-    void legacyModeSendPromptUsesInputSimulator() throws Exception {
-
-        Config config = Mockito.mock(Config.class);
-
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
-
-
-
-        when(windowManager.isWindowValid()).thenReturn(true);
-
-        when(windowManager.validateWindowRect()).thenReturn(true);
-
-
-
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-
-                pixelColorService, windowManager);
-
-        session.sendPrompt("hello");
-
-        verify(inputSimulator).typeTextViaClipboard("hello");
-
-    }
-
-
-
-    @Test
-
-    void isCdpModeReflectsBootstrap() {
-
-        Config config = Mockito.mock(Config.class);
-
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
-
-        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
-
-
-
-        QwenSession withCdp = new QwenSession(config, inputSimulator, clipboardService,
-
-                pixelColorService, windowManager, cdpBootstrap);
-
-        QwenSession legacy = new QwenSession(config, inputSimulator, clipboardService,
-
-                pixelColorService, windowManager);
-
-        assertTrue(withCdp.isCdpMode());
-
-        assertFalse(legacy.isCdpMode());
-
-    }
-
-
-
-    @Test
-
-    void setCdpBootstrapFlipsMode() {
-
-        Config config = Mockito.mock(Config.class);
-
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
-
-        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
-
-
-
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-
-                pixelColorService, windowManager);
-
-        assertFalse(session.isCdpMode());
-
-        session.setCdpBootstrap(cdpBootstrap);
-
-        assertTrue(session.isCdpMode());
-
-    }
-
 
 
 
@@ -184,14 +59,6 @@ class QwenSessionCdpModeTest {
 
         Config config = Mockito.mock(Config.class);
 
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
-
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
 
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
@@ -202,9 +69,7 @@ class QwenSessionCdpModeTest {
 
 
 
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
 
 
 
@@ -242,14 +107,6 @@ class QwenSessionCdpModeTest {
 
         Config config = Mockito.mock(Config.class);
 
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
-
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
 
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
@@ -271,9 +128,7 @@ class QwenSessionCdpModeTest {
 
 
 
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
 
         com.freemaf.agent.AgentResponse resp = session.getValidResponse("task");
 
@@ -283,25 +138,18 @@ class QwenSessionCdpModeTest {
 
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).clickRegenerate();
 
-        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
-
     }
 
 
     @Test
     void getValidResponseUsesGenerationTimeoutMs() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
         when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.eq(com.freemaf.agent.AgentConstants.GENERATION_TIMEOUT_MS)))
                 .thenReturn("Write-Output \"USER_MSG: ok\"");
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         session.getValidResponse("task");
         org.mockito.Mockito.verify(cdpQwen).waitForResponse(com.freemaf.agent.AgentConstants.GENERATION_TIMEOUT_MS);
     }
@@ -309,10 +157,6 @@ class QwenSessionCdpModeTest {
     @Test
     void getValidResponseFallsBackOnceOnQuotaBanner() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
@@ -321,8 +165,7 @@ class QwenSessionCdpModeTest {
                 .thenThrow(new QuotaExceededException("Qwen quota banner detected: present"))
                 .thenReturn(valid);
         when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)).thenReturn(true);
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         com.freemaf.agent.AgentResponse resp = session.getValidResponse("task");
         org.junit.jupiter.api.Assertions.assertNotNull(resp);
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).sendMessage("task");
@@ -330,16 +173,11 @@ class QwenSessionCdpModeTest {
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).editResendLastUserMessage();
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(2)).waitForResponse(org.mockito.ArgumentMatchers.anyLong());
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.never()).clickRegenerate();
-        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
     }
 
     @Test
     void getValidResponseSecondQuotaBannerPropagatesNamedError() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
@@ -347,24 +185,18 @@ class QwenSessionCdpModeTest {
                 .thenThrow(new QuotaExceededException("Qwen quota banner detected: first"))
                 .thenThrow(new QuotaExceededException("Qwen quota banner detected: second"));
         when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)).thenReturn(true);
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         IllegalStateException ex = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
                 () -> session.getValidResponse("task"));
         assertTrue(ex.getMessage().contains("fallback"), "must name the fallback failure: " + ex.getMessage());
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).editResendLastUserMessage();
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX);
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).sendMessage("task");
-        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
     }
 
     @Test
     void getValidResponseTimeoutInFlightExtendsOnceThenAborts() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
@@ -372,24 +204,18 @@ class QwenSessionCdpModeTest {
                 .thenThrow(new java.util.concurrent.TimeoutException("first timeout"))
                 .thenThrow(new java.util.concurrent.TimeoutException("extension timeout"));
         when(cdpQwen.isGenerationInFlight()).thenReturn(true, true);
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         IllegalStateException ex = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
                 () -> session.getValidResponse("task"));
         assertTrue(ex.getMessage().contains("still in flight"), "must name in-flight abort: " + ex.getMessage());
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(2)).waitForResponse(org.mockito.ArgumentMatchers.anyLong());
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.never()).clickRegenerate();
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).sendMessage("task");
-        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
     }
 
     @Test
     void getValidResponseTimeoutNotInFlightRegenerates() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
@@ -398,46 +224,34 @@ class QwenSessionCdpModeTest {
                 .thenReturn("[EXECUTOR]" + System.lineSeparator() + "Write-Output \"USER_MSG: ok\"");
         when(cdpQwen.isGenerationInFlight()).thenReturn(false);
         when(cdpQwen.clickRegenerate()).thenReturn(true);
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         com.freemaf.agent.AgentResponse resp = session.getValidResponse("task");
         org.junit.jupiter.api.Assertions.assertNotNull(resp);
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(2)).waitForResponse(org.mockito.ArgumentMatchers.anyLong());
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).clickRegenerate();
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).sendMessage("task");
-        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
     }
 
     @Test
     void getValidResponseAbortMessageCarriesActualRegenCount() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
         when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
                 .thenReturn("garbage", "garbage", "garbage", "garbage");
         when(cdpQwen.clickRegenerate()).thenReturn(true);
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         IllegalStateException ex = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
                 () -> session.getValidResponse("task"));
         assertTrue(ex.getMessage().contains("3"), "must carry actual regenCount=3: " + ex.getMessage());
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(3)).clickRegenerate();
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).sendMessage("task");
-        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
     }
 
     @Test
     void getValidResponseExtensionTimeoutNotInFlightFallsThroughToRegenerate() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
@@ -447,13 +261,11 @@ class QwenSessionCdpModeTest {
                 .thenReturn("[EXECUTOR]" + System.lineSeparator() + "Write-Output \"USER_MSG: ok\"");
         when(cdpQwen.isGenerationInFlight()).thenReturn(true, false);
         when(cdpQwen.clickRegenerate()).thenReturn(true);
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         com.freemaf.agent.AgentResponse resp = session.getValidResponse("task");
         org.junit.jupiter.api.Assertions.assertNotNull(resp);
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(3)).waitForResponse(org.mockito.ArgumentMatchers.anyLong());
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).clickRegenerate();
-        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
     }
 
     @Test
@@ -469,10 +281,6 @@ class QwenSessionCdpModeTest {
     @Test
     void getValidResponseThrowsBothModelsExhaustedWhenBannerPersistsAfterFallback() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
@@ -480,8 +288,7 @@ class QwenSessionCdpModeTest {
                 .thenThrow(new QuotaExceededException("Qwen quota banner detected: first"))
                 .thenThrow(new QuotaExceededException("Qwen quota banner detected: second"));
         when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)).thenReturn(true);
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         com.freemaf.agent.cdp.BothModelsExhaustedException ex = org.junit.jupiter.api.Assertions.assertThrows(
                 com.freemaf.agent.cdp.BothModelsExhaustedException.class,
                 () -> session.getValidResponse("task"));
@@ -489,40 +296,29 @@ class QwenSessionCdpModeTest {
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).editResendLastUserMessage();
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX);
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).sendMessage("task");
-        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
     }
 
     @Test
     void getValidResponseThrowsBothModelsExhaustedWhenModelSwitchFails() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
         when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
                 .thenThrow(new QuotaExceededException("Qwen quota banner detected"));
         when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)).thenReturn(false);
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         com.freemaf.agent.cdp.BothModelsExhaustedException ex = org.junit.jupiter.api.Assertions.assertThrows(
                 com.freemaf.agent.cdp.BothModelsExhaustedException.class,
                 () -> session.getValidResponse("task"));
         assertTrue(ex.getMessage().contains("model switch"), "must name the model switch failure: " + ex.getMessage());
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX);
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.never()).editResendLastUserMessage();
-        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
     }
 
     @Test
     void getValidResponseThrowsBothModelsExhaustedWhenAlreadyOnFallbackModel() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
@@ -530,8 +326,7 @@ class QwenSessionCdpModeTest {
         when(cdpQwen.readCurrentModel()).thenReturn(QwenSelectors.MODEL_NAME_QWEN38_MAX);
         when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
                 .thenThrow(new QuotaExceededException("Qwen quota banner detected"));
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         com.freemaf.agent.cdp.BothModelsExhaustedException ex = org.junit.jupiter.api.Assertions.assertThrows(
                 com.freemaf.agent.cdp.BothModelsExhaustedException.class,
                 () -> session.getValidResponse("task"));
@@ -539,58 +334,41 @@ class QwenSessionCdpModeTest {
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.never()).editResendLastUserMessage();
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.never())
                 .ensureModel(org.mockito.ArgumentMatchers.anyString());
-        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
     }
     @Test
     void sendRecordsOneGeneration() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
         when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
                 .thenReturn("Write-Output \"USER_MSG: ok\"");
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         session.getValidResponse("task");
         org.mockito.Mockito.verify(cdpBootstrap, org.mockito.Mockito.times(1)).recordGeneration(false);
         org.mockito.Mockito.verify(cdpBootstrap, org.mockito.Mockito.never()).alignPhase(
                 org.mockito.ArgumentMatchers.anyBoolean(), org.mockito.ArgumentMatchers.anyInt());
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).sendMessage("task");
-        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
     }
 
     @Test
     void regenerationRecordsOneGeneration() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
         when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
                 .thenReturn("garbage", "Write-Output \"USER_MSG: ok\"");
         when(cdpQwen.clickRegenerate()).thenReturn(true);
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         session.getValidResponse("task");
         org.mockito.Mockito.verify(cdpBootstrap, org.mockito.Mockito.times(2)).recordGeneration(false);
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).clickRegenerate();
-        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
     }
 
     @Test
     void quotaFallbackResendDoesNotRecordAgain() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
@@ -599,23 +377,17 @@ class QwenSessionCdpModeTest {
                 .thenThrow(new QuotaExceededException("banner"))
                 .thenReturn("Write-Output \"USER_MSG: ok\"");
         when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)).thenReturn(true);
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         session.getValidResponse("task");
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).editResendLastUserMessage();
         org.mockito.Mockito.verify(cdpBootstrap, org.mockito.Mockito.times(1)).recordGeneration(false);
         org.mockito.Mockito.verify(cdpBootstrap, org.mockito.Mockito.times(1))
                 .alignPhase(false, GenerationBudget.PHASE_BUDGET);
-        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
     }
 
     @Test
     void notInFlightTimeoutRegenerateRecordsOnlyTheClick() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
@@ -624,22 +396,16 @@ class QwenSessionCdpModeTest {
                 .thenReturn("Write-Output \"USER_MSG: ok\"");
         when(cdpQwen.isGenerationInFlight()).thenReturn(false);
         when(cdpQwen.clickRegenerate()).thenReturn(true);
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         session.getValidResponse("task");
         org.mockito.Mockito.verify(cdpBootstrap, org.mockito.Mockito.times(2)).recordGeneration(false);
         org.mockito.Mockito.verify(cdpBootstrap, org.mockito.Mockito.never()).alignPhase(
                 org.mockito.ArgumentMatchers.anyBoolean(), org.mockito.ArgumentMatchers.anyInt());
-        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
     }
 
     @Test
     void bannerAtThreeAlignsToFifteen() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
@@ -648,8 +414,7 @@ class QwenSessionCdpModeTest {
                 .thenThrow(new QuotaExceededException("banner"))
                 .thenReturn("Write-Output \"USER_MSG: ok\"");
         when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)).thenReturn(true);
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         session.getValidResponse("task");
         org.mockito.Mockito.verify(cdpBootstrap).alignPhase(false, 15);
         org.mockito.Mockito.verify(cdpBootstrap, org.mockito.Mockito.times(1)).recordGeneration(false);
@@ -658,10 +423,6 @@ class QwenSessionCdpModeTest {
     @Test
     void bannerAtTwentyAlignsToThirtyNeverDecreases() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
@@ -670,8 +431,7 @@ class QwenSessionCdpModeTest {
                 .thenThrow(new QuotaExceededException("banner"))
                 .thenReturn("Write-Output \"USER_MSG: ok\"");
         when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)).thenReturn(true);
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         session.getValidResponse("task");
         int phaseEnd = GenerationBudget.alignToPhaseEnd(20);
         org.junit.jupiter.api.Assertions.assertEquals(30, phaseEnd);
@@ -681,10 +441,6 @@ class QwenSessionCdpModeTest {
     @Test
     void alignPhaseIsCalledInBothQuotaCatches() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
@@ -695,8 +451,7 @@ class QwenSessionCdpModeTest {
                 .thenThrow(new QuotaExceededException("banner in extension"))
                 .thenReturn("Write-Output \"USER_MSG: ok\"");
         when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)).thenReturn(true);
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         session.getValidResponse("task");
         org.mockito.Mockito.verify(cdpBootstrap, org.mockito.Mockito.times(1))
                 .alignPhase(false, GenerationBudget.PHASE_BUDGET);
@@ -799,16 +554,11 @@ class QwenSessionCdpModeTest {
     @Test
     void forbiddenRegenerationThrowsMigrationZoneException() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
         when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong())).thenReturn("garbage");
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         session.setRegenerationForbidden(true);
         org.junit.jupiter.api.Assertions.assertThrows(
                 com.freemaf.agent.MigrationZoneRejectedException.class,
@@ -816,24 +566,18 @@ class QwenSessionCdpModeTest {
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.never()).clickRegenerate();
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).sendMessage("task");
         org.mockito.Mockito.verify(cdpBootstrap, org.mockito.Mockito.times(1)).recordGeneration(false);
-        org.mockito.Mockito.verifyNoInteractions(inputSimulator);
     }
 
     @Test
     void regenerationResumesWhenForbiddenFlagIsCleared() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
         when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
                 .thenReturn("garbage", "Write-Output \"USER_MSG: ok\"");
         when(cdpQwen.clickRegenerate()).thenReturn(true);
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         session.setRegenerationForbidden(true);
         session.setRegenerationForbidden(false);
         session.getValidResponse("task");
@@ -843,18 +587,13 @@ class QwenSessionCdpModeTest {
     @Test
     void scheduledModelSwitchHappensExactlyAtGenerationSixteen() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
         when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)).thenReturn(true);
         when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
                 .thenReturn("Write-Output \"USER_MSG: ok\"");
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         session.setNextGenerationNumber(16);
         session.getValidResponse("task");
         org.mockito.InOrder order = org.mockito.Mockito.inOrder(cdpQwen);
@@ -867,10 +606,6 @@ class QwenSessionCdpModeTest {
     @Test
     void quotaSwitchBeforeSixteenSuppressesTheScheduledCall() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
@@ -878,8 +613,7 @@ class QwenSessionCdpModeTest {
         when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
                 .thenThrow(new QuotaExceededException("banner"))
                 .thenReturn("Write-Output \"USER_MSG: ok\"");
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         session.setNextGenerationNumber(5);
         session.getValidResponse("task");
         session.setNextGenerationNumber(16);
@@ -894,10 +628,6 @@ class QwenSessionCdpModeTest {
     @Test
     void quotaSwitchAfterSixteenAddsNoThirdSelection() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
@@ -906,8 +636,7 @@ class QwenSessionCdpModeTest {
                 .thenReturn("Write-Output \"USER_MSG: ok\"")
                 .thenThrow(new QuotaExceededException("banner"))
                 .thenReturn("Write-Output \"USER_MSG: ok\"");
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         session.setNextGenerationNumber(16);
         session.getValidResponse("t1");
         session.setNextGenerationNumber(20);
@@ -921,17 +650,12 @@ class QwenSessionCdpModeTest {
     @Test
     void noScheduledModelSelectionOutsideGenerationSixteen() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
         when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
                 .thenReturn("Write-Output \"USER_MSG: ok\"");
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         for (int g = 1; g <= 30; g++) {
             if (g == 16) continue;
             session.setNextGenerationNumber(g);
@@ -944,18 +668,13 @@ class QwenSessionCdpModeTest {
     @Test
     void scheduledSlotIsReleasedForANewAccountSession() throws Exception {
         Config config = Mockito.mock(Config.class);
-        InputSimulator inputSimulator = Mockito.mock(InputSimulator.class);
-        ClipboardService clipboardService = Mockito.mock(ClipboardService.class);
-        PixelColorService pixelColorService = Mockito.mock(PixelColorService.class);
-        WindowManager windowManager = Mockito.mock(WindowManager.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
         when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)).thenReturn(true);
         when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
                 .thenReturn("Write-Output \"USER_MSG: ok\"");
-        QwenSession session = new QwenSession(config, inputSimulator, clipboardService,
-                pixelColorService, windowManager, cdpBootstrap);
+        QwenSession session = new QwenSession(config, cdpBootstrap);
         session.setNextGenerationNumber(16);
         session.getValidResponse("a");
         session.setNextGenerationNumber(1);
