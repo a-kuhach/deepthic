@@ -1,6 +1,12 @@
 
 package com.freemaf.agent;
 
+// DECISIONS governing this prompt builder (journals under agent/project/wip/, catalog agent/project/WIP.md):
+//   D34 [j01]: only a hard rule of exactly one copyable block remains; the more-than-100-chars-after-block
+//   rule is dropped, so FORMAT_REMINDER is a short footnote pointing at the first-message formatting rules.
+//   D46 [j01]: a WIP-size indicator line reaches EVERY message, built from wipCharCount and the threshold.
+//   The footnote is an ASCII string bounded at 400 chars (planner rule R4-G of the S4 plan); the wrong/correct
+//   expansion was deleted as a planned deletion, superseded under D34.
 public final class PromptBuilder {
 
     public static final String FORMAT_REMINDER =

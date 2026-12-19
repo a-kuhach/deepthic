@@ -7,6 +7,12 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+// DECISIONS governing this context packager (journals under agent/project/wip/, catalog agent/project/WIP.md):
+//   D44 [j01] + D52 [j02]: the context budget derives from the 131072 site cap via the single-source
+//   table in AgentConstants; this class reads context.pack.max.chars, never a private constant.
+//   D46 [j01]: the WIP compaction threshold is 50000 chars, so allocation is WIP-first to guarantee a
+//   threshold-sized WIP is delivered whole inside the context budget (planner rule R3-E of the S3 plan).
+//   Truncation keeps the tail and marks it explicitly; there is no silent loss.
 public final class ContextPackager {
 
     static final int DEFAULT_MAX_CHARS = AgentConstants.CONTEXT_PACK_MAX_CHARS;

@@ -25,6 +25,10 @@ import java.util.concurrent.locks.ReentrantLock;
  * serializes all access and the extraction sequence holds it end to end (R2). The lock is
  * reentrant, so the coarse-grained extraction lock nests safely over these methods.
  */
+// DECISION D35 [j01]: code extraction via the per-block Copy button plus the OS clipboard is the ACTIVE
+//   path, so this service is un-deprecated and NOT removed with the other legacy classes. The sentinel
+//   protocol guards every copy. CLIPBOARD_LOCK serializes access across browser instances because the OS
+//   clipboard is one global resource, per the MASTER_PLAN clipboard risk mitigation; pre.innerText is never a source.
 public final class ClipboardService {
 
     private static final long CLIPBOARD_TIMEOUT_MS = 2000L;

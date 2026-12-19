@@ -1,6 +1,9 @@
 
 package com.freemaf.agent;
 
+// DECISION D50 [j02]: the AGENT_SESSION_MIGRATE_START and AGENT_SESSION_MIGRATE_CONFIRM markers travel
+//   INSIDE the single fenced PS block, adapted to the 30-generation budget. A bare fence-less CONFIRM is
+//   rejected; the fenced Write-Output form is accepted, bounded to the budget so the exchange never exceeds it.
 public final class ResponseParser {
 
     private static final String FENCE = "\u0060\u0060\u0060";

@@ -22,6 +22,14 @@ import java.util.List;
  * On failure the created folder is KEPT; there is no destructive cleanup.
  * The flow never touches the model picker, never sends a prompt and never clicks Upgrade.
  */
+// DECISIONS governing this add-profile flow (journals under agent/project/wip/, catalog agent/project/WIP.md):
+//   D39 [j01]: the framework creates the empty profile folder itself; the user never creates folders manually.
+//   D28 [j01]: a newly added account is inserted as the NEXT pool entry, not appended.
+//   D45 [j01]: the pool key is the nickname read from the logged-in DOM, not the folder name.
+//   D19 [j01]: the manual login window is bounded at 5 minutes, success detected through the DOM.
+//   R1 [j05:S2-2.3.3-CRUN-20261216_214735]: no relaunch after the user confirms login, and the captcha
+//   forces PLAIN Chrome here because a CDP-attached launch trips the Aliyun WAF slider; the nickname is
+//   reconciled lazily at the first production start instead.
 public final class AddProfileFlow {
 
     public record Result(boolean ok, String nickname, String dirName, String reason) {
