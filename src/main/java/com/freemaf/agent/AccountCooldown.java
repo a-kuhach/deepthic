@@ -7,6 +7,9 @@ import java.util.Locale;
  * Step 2.5.2 consults ONLY the next account through these statics; this class holds no state,
  * performs no I/O and has no Config, Swing or CDP dependency.
  */
+// DECISION D18 + D42 [j01]: the cooldown is exactly 24 h measured from the stored closure timestamp
+//   of the account; only the NEXT account is checked; the site-published reset time is never used.
+//   D42 supersedes D37. The pause countdown shown in the UI is derived from this remaining time.
 public final class AccountCooldown {
 
     public static final long COOLDOWN_MS = 86_400_000L;

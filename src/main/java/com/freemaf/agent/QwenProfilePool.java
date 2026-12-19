@@ -18,6 +18,15 @@ import java.util.List;
  * Pool key is the account nickname (D45); directory names are nickname-independent (D39).
  * State is JSON persisted on every mutation (R-E). No Config key is read or written.
  */
+// DECISIONS D39 + D45 + D28 + D18 + D42 [j01] and D59 govern this pool:
+//   D39 + D45: the framework creates the profile folders itself as profile-NN; the pool key is the
+//   nickname read from the logged-in DOM; the user never creates folders manually.
+//   D28: a newly added account is inserted as the NEXT pool entry and stays at that position.
+//   D18 + D42: sequential rotation; the closure timestamp is persisted; the cooldown is 24 h from it;
+//   the site-published reset time is never read (D42 supersedes D37).
+//   D59 [j06:S2-CHUNK2-2.4.1-20261218_062325]: closedAtMs is written when EITHER instance counter
+//   reaches 30; an adopted cooled-down account resets both its counters and its closedAtMs.
+//   The state file is saved on every mutation (planner rule R-E of the S2 chunk-1 plan), never at exit only.
 public final class QwenProfilePool {
 
     public record QwenAccount(String nickname, String dirName, int executorGenerations, int reviewerGenerations, long closedAtMs) {

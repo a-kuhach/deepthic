@@ -79,6 +79,14 @@ import java.awt.event.WindowEvent;
 
 
 
+// DECISION D56 governs the start gate; D32 + D11 govern the control surface of this frame:
+//   D56 [j05:S2-CHUNK1-PLAN-AMEND-D56-20261216]: instance 1 hosts ONLY the executor role; Play is
+//   blocked while the pool holds fewer than two accounts; the start gate loops the add-profile flow
+//   until two accounts exist; a decline or a failed login aborts the start with no instance launched.
+//   D32 [j01]: the UI shows only the pause countdown; the add-account button appears only during a pause.
+//   D11 [j01]: the speed button is hidden only; SpeedMode stays frozen at the INSTANT constant.
+//   The one-new-profile recovery on double exhaustion is the 2.3R10 amendment
+//   [j05:S2-2.3R10-AMEND-20261217_201622]; it relaunches the executor on a fresh current profile.
 public final class MainFrame extends JFrame {
 
 

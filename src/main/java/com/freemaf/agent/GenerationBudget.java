@@ -6,6 +6,14 @@ package com.freemaf.agent;
  * A generation is a 1-based number within the account session: 1..15 run on Qwen4-Max and
  * 16..30 run on Qwen3.8-Max. Pure arithmetic only, with no I/O and no framework dependency.
  */
+// DECISIONS D6 + D7 + D21 + D26 + D43 + D48 [j01] and D50 [j02] govern this pure budget engine:
+//   D6: 15 Qwen4-Max then 15 Qwen3.8-Max generations per account, 30 total, model switch at 16.
+//   D7: warnings fire before generations 28, 29 and 30 of the active account.
+//   D43 + D48: regeneration is forbidden from the first warning send; the rejection send consumes one.
+//   D21: a missed hard deadline force-closes the session and starts a new one with WIP and MEMORY.
+//   D26: a dropped session resumes in place only while more than 10 generations remain.
+//   D50: the migration START/CONFIRM protocol is adapted to this 30-generation budget.
+//   The counters that feed these constants live in the S2 engine; the values here are frozen policy.
 public final class GenerationBudget {
 
     public static final int PHASE_BUDGET = 15;

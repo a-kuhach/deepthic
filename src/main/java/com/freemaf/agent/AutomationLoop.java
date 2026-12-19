@@ -24,6 +24,14 @@ import java.util.List;
 
 
 
+// DECISIONS D25 + D38 [j01], D50 [j02] and the 2.3R10 amendment govern this engine:
+//   D25 + D38: the generation counter increments on SEND and on regeneration, never on receive.
+//   D50: the START/CONFIRM migration markers travel inside the single PS block, bounded to budget 30.
+//   Double model exhaustion is TERMINAL [j05:S2-2.3R10-AMEND-20261217_201622]; the named exception
+//   routes to the one-new-profile recovery and never loops edit-resend.
+//   Pre-start cancels and service-stall retries are quota-neutral (planner rules R7 and R8 of the
+//   S2 chunk-1 plan). The budget-aware wrap and the pending user message are preserved contracts.
+//   The old 100-message engine stays frozen until the S5.4 config cleanup.
 public final class AutomationLoop implements Runnable {
     static final int MAX_TOTAL = AgentConstants.PROMPT_SAFE_CAP_CHARS;
 
