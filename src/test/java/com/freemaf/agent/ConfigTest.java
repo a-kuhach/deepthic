@@ -261,7 +261,7 @@ class ConfigTest {
 
     @Test
     void legacyConfigSurfaceIsAbsent() {
-        StringBuilder declared = new StringBuilder();
+        StringBuilder declared = new StringBuilder("|");
         for (java.lang.reflect.Method m : Config.class.getDeclaredMethods()) {
             declared.append(m.getName()).append("|");
         }
@@ -269,6 +269,12 @@ class ConfigTest {
             declared.append(f.getName()).append("|");
         }
         String names = declared.toString();
+        for (java.lang.reflect.Method m : Config.class.getDeclaredMethods()) {
+            assertTrue(names.contains("|" + m.getName() + "|"), "probe must cover declared method: " + m.getName());
+        }
+        for (java.lang.reflect.Field f : Config.class.getDeclaredFields()) {
+            assertTrue(names.contains("|" + f.getName() + "|"), "probe must cover declared field: " + f.getName());
+        }
         String[] removed = {
             "getWindowTitle", "isCalibrated", "setCalibrated", "saveMarker", "getLastManagedHwnd",
             "getLastManagedTitle", "getLastPhase", "getLastReviewerHwnd", "getLastReviewerTitle",
