@@ -58,18 +58,6 @@ class AutomationLoopSessionMigrationTest {
 
         config.setExecutorMessageCount(0L);
 
-        config.setIgnoredHwnds(List.of());
-
-        config.setLastManagedHwnd(0L);
-
-        config.setLastManagedTitle("");
-
-        config.setLastPhase("EXECUTOR");
-
-        config.setLastReviewerHwnd(0L);
-
-        config.setLastReviewerTitle("");
-
     }
 
 
@@ -79,18 +67,6 @@ class AutomationLoopSessionMigrationTest {
         config = new Config();
 
         config.setExecutorMessageCount(0L);
-
-        config.setIgnoredHwnds(List.of());
-
-        config.setLastManagedHwnd(0L);
-
-        config.setLastManagedTitle("");
-
-        config.setLastPhase("EXECUTOR");
-
-        config.setLastReviewerHwnd(0L);
-
-        config.setLastReviewerTitle("");
 
         return config;
 
