@@ -339,7 +339,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
         String role = activeReviewerRole != null ? activeReviewerRole : "EXECUTOR";
 
-        String msg = SystemInstructionProvider.getMinimalFormatRules() + System.lineSeparator() + System.lineSeparator()
+        String msg = formatFootnote(new ContextPackager().wipCharCount()) + System.lineSeparator() + System.lineSeparator()
                 + (activeReviewerRole != null
                         ? SystemInstructionProvider.getReviewerRules(activeReviewerRole)
                         : SystemInstructionProvider.getExecutorRules())
@@ -478,7 +478,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
             int initFixedLen = initC.length()
                     + SystemInstructionProvider.getMinimalFormatRules().length()
                     + SystemInstructionProvider.getExecutorRules().length()
-                    + SystemInstructionProvider.getFormatReminder().length()
+                    + formatFootnote(new ContextPackager().wipCharCount()).length()
                     + promptHeadersLen() + 200;
             int initBudget = contextBudgetFor(initFixedLen, config.getContextPackMaxChars());
             initC.append(new ContextPackager().buildContext(initBudget));
@@ -701,11 +701,13 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
         sb.append("HANDOFF: restart the review from the current project state. Read agent/project/WIP.md").append(System.lineSeparator());
         sb.append("and agent/project/PLAN.md, then re-evaluate the work and issue your verdict.")
                 .append(System.lineSeparator()).append(System.lineSeparator());
+        String handoffFootnote = formatFootnote(new ContextPackager().wipCharCount());
         int handoffFixedLen = sb.length()
-                + SystemInstructionProvider.getFormatReminder().length()
+                + handoffFootnote.length()
                 + promptHeadersLen() + 200;
         int handoffBudget = contextBudgetFor(handoffFixedLen, config.getContextPackMaxChars());
         sb.append(new ContextPackager().buildContext(handoffBudget));
+        sb.append(System.lineSeparator()).append(System.lineSeparator()).append(handoffFootnote);
         return sb.toString();
     }
 
@@ -740,7 +742,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
     String droppedSessionResumePrompt() {
         String role = activeReviewerRole != null ? activeReviewerRole : "EXECUTOR";
         StringBuilder sb = new StringBuilder();
-        sb.append(SystemInstructionProvider.getMinimalFormatRules()).append(System.lineSeparator()).append(System.lineSeparator());
+        sb.append(formatFootnote(new ContextPackager().wipCharCount())).append(System.lineSeparator()).append(System.lineSeparator());
         sb.append("### ROLE_TO_ACT: ").append(role).append(System.lineSeparator());
         sb.append("The previous session was dropped before an answer arrived.").append(System.lineSeparator());
         sb.append("Repeat your last action in ONE fenced PowerShell block. Do not restart the task.");
@@ -790,7 +792,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
         debug("awaitingMigrationConfirm: " + reason + ", re-requesting");
         StringBuilder nag = new StringBuilder();
         String nagRole = migratingRole == null ? "EXECUTOR" : migratingRole;
-        String preamble = SystemInstructionProvider.getMinimalFormatRules() + System.lineSeparator() + System.lineSeparator() + "### ROLE_TO_ACT: " + nagRole;
+        String preamble = formatFootnote(new ContextPackager().wipCharCount()) + System.lineSeparator() + System.lineSeparator() + "### ROLE_TO_ACT: " + nagRole;
         nag.append(preamble).append(System.lineSeparator());
         nag.append("You are in the session-migration CONFIRM wait state.").append(System.lineSeparator());
         nag.append("Reply with exactly ONE fenced PowerShell block containing exactly one line:").append(System.lineSeparator());
@@ -845,6 +847,8 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
         rejection.append("Regeneration is forbidden in the migration zone; send a NEW corrected message.")
                 .append(System.lineSeparator());
         rejection.append(migrationWarningText(GenerationBudget.warningFor(used + 1)));
+        rejection.append(System.lineSeparator()).append(System.lineSeparator())
+                .append(formatFootnote(new ContextPackager().wipCharCount()));
         promptQueue.addDirect(rejection.toString());
     }
 
@@ -1176,6 +1180,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
                 if (incoming.userInitiated()) {
 
                     StringBuilder wrapped = new StringBuilder();
+                    String __footnote = formatFootnote(new ContextPackager().wipCharCount());
 
                     if (activeReviewerRole == null && executorContextRequired) {
 
@@ -1189,7 +1194,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
                         String __execRules = SystemInstructionProvider.getExecutorRules();
 
-                        String __fmtRem = SystemInstructionProvider.getFormatReminder();
+                        String __fmtRem = __footnote;
 
                         String __sep = System.lineSeparator();
 
@@ -1229,7 +1234,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
                     wrapped.append(System.lineSeparator()).append(System.lineSeparator())
 
-                            .append(SystemInstructionProvider.getFormatReminder());
+                            .append(__footnote);
 
                     prompt = wrapped.toString();
 
@@ -1326,6 +1331,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
                     corr.append("Nothing before the block and nothing after. The previous script was NOT executed.").append(System.lineSeparator());
 
+                    corr.append(System.lineSeparator()).append(formatFootnote(new ContextPackager().wipCharCount()));
                     promptQueue.addDirect(corr.toString());
 
                     continue;
@@ -1477,7 +1483,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
                     statusMarker.setState(StatusMarker.State.WORKING);
 
                     StringBuilder plp = new StringBuilder();
-                    plp.append(SystemInstructionProvider.getMinimalFormatRules()).append(System.lineSeparator()).append(System.lineSeparator());
+                    plp.append(formatFootnote(new ContextPackager().wipCharCount())).append(System.lineSeparator()).append(System.lineSeparator());
 
                     plp.append("### ROLE_TO_ACT: PLANNER").append(System.lineSeparator());
 
@@ -1501,7 +1507,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
                         && mp != MarkerProcessResult.HALT
                         && mp != MarkerProcessResult.PAUSE) {
                     StringBuilder anp = new StringBuilder();
-                                        anp.append(SystemInstructionProvider.getMinimalFormatRules() + System.lineSeparator() + System.lineSeparator() + "### ROLE_TO_ACT: ANALYST").append(System.lineSeparator());
+                                        anp.append(formatFootnote(new ContextPackager().wipCharCount()) + System.lineSeparator() + System.lineSeparator() + "### ROLE_TO_ACT: ANALYST").append(System.lineSeparator());
                     anp.append("Твой ответ не содержал ни AGENT_DONE, ни AGENT_PAUSE.").append(System.lineSeparator());
                     anp.append("Определись:").append(System.lineSeparator());
                     anp.append("- Если анализ завершён, отправь: Write-Output \"AGENT_DONE: <итог>\".").append(System.lineSeparator());
@@ -1574,7 +1580,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
                         StringBuilder retry = new StringBuilder();
 
-                        retry.append(SystemInstructionProvider.getMinimalFormatRules()).append(System.lineSeparator()).append(System.lineSeparator());
+                        retry.append(formatFootnote(new ContextPackager().wipCharCount())).append(System.lineSeparator()).append(System.lineSeparator());
 
                         retry.append("### ROLE_TO_ACT: EXECUTOR").append(System.lineSeparator());
 
@@ -1636,7 +1642,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
                         StringBuilder cont = new StringBuilder();
 
-                        cont.append(SystemInstructionProvider.getMinimalFormatRules() + System.lineSeparator() + System.lineSeparator() + "### ROLE_TO_ACT: JUDGE").append(System.lineSeparator());
+                        cont.append(formatFootnote(new ContextPackager().wipCharCount()) + System.lineSeparator() + System.lineSeparator() + "### ROLE_TO_ACT: JUDGE").append(System.lineSeparator());
 
                         cont.append("Продолжи проверку. Ниже — вывод твоего предыдущего PS-скрипта.").append(System.lineSeparator());
 
@@ -1659,7 +1665,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
                     String verdictTag = hasPlanVerdict ? "JUDGE_VERDICT_PLAN" : "JUDGE_VERDICT_RESULT";
 
                     StringBuilder ep = new StringBuilder();
-                    ep.append(SystemInstructionProvider.getMinimalFormatRules()).append(System.lineSeparator()).append(System.lineSeparator());
+                    ep.append(formatFootnote(new ContextPackager().wipCharCount())).append(System.lineSeparator()).append(System.lineSeparator());
 
                     ep.append("### ROLE_TO_ACT: EXECUTOR").append(System.lineSeparator());
 
@@ -1703,7 +1709,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
                         StringBuilder cont = new StringBuilder();
 
-                        cont.append(SystemInstructionProvider.getMinimalFormatRules() + System.lineSeparator() + System.lineSeparator() + "### ROLE_TO_ACT: CODE_REVIEWER").append(System.lineSeparator());
+                        cont.append(formatFootnote(new ContextPackager().wipCharCount()) + System.lineSeparator() + System.lineSeparator() + "### ROLE_TO_ACT: CODE_REVIEWER").append(System.lineSeparator());
 
                         cont.append("Продолжи проверку. Ниже — вывод твоего предыдущего PS-скрипта.").append(System.lineSeparator());
 
@@ -1724,7 +1730,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
                     activeReviewerRole = null;
 
                     StringBuilder ep = new StringBuilder();
-                    ep.append(SystemInstructionProvider.getMinimalFormatRules()).append(System.lineSeparator()).append(System.lineSeparator());
+                    ep.append(formatFootnote(new ContextPackager().wipCharCount())).append(System.lineSeparator()).append(System.lineSeparator());
 
                     ep.append("### ROLE_TO_ACT: EXECUTOR").append(System.lineSeparator());
 
@@ -1868,7 +1874,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
                     StringBuilder retryNoRev = new StringBuilder();
 
-                    retryNoRev.append(SystemInstructionProvider.getMinimalFormatRules() + System.lineSeparator() + System.lineSeparator() + "### ROLE_TO_ACT: ").append(expectedRole).append(System.lineSeparator());
+                    retryNoRev.append(formatFootnote(new ContextPackager().wipCharCount()) + System.lineSeparator() + System.lineSeparator() + "### ROLE_TO_ACT: ").append(expectedRole).append(System.lineSeparator());
 
                     retryNoRev.append("Your previous response did not contain a ROLE marker on the first line of the PS-block.")
 
@@ -1903,7 +1909,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
                     StringBuilder retry = new StringBuilder();
 
-                    retry.append(SystemInstructionProvider.getMinimalFormatRules() + System.lineSeparator() + System.lineSeparator() + "### ROLE_TO_ACT: ").append(activeReviewerRole).append(System.lineSeparator());
+                    retry.append(formatFootnote(new ContextPackager().wipCharCount()) + System.lineSeparator() + System.lineSeparator() + "### ROLE_TO_ACT: ").append(activeReviewerRole).append(System.lineSeparator());
 
                     retry.append("Твой предыдущий ответ не содержал строку-маркер ROLE на первой строке PS-блока, поэтому роль не определена.")
 
@@ -1932,7 +1938,7 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
                 String followUp = PromptBuilder.buildFollowUp(
 
-                        SystemInstructionProvider.getFormatReminder(), scriptLog);
+                        formatFootnote(new ContextPackager().wipCharCount()), scriptLog);
 
                 if (awaitingMigrationConfirm) {
                     followUp = followUp + System.lineSeparator() + System.lineSeparator()
@@ -2040,12 +2046,10 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
         sb.append(System.lineSeparator()).append(System.lineSeparator());
         sb.append("После ответа на это сообщение ты можешь снова запросить ").append(triggerName).append(" при необходимости.");
         sb.append(System.lineSeparator()).append(System.lineSeparator());
-        sb.append(SystemInstructionProvider.getMinimalFormatRules());
-        sb.append(System.lineSeparator()).append(System.lineSeparator());
         sb.append("### ROLE_TO_ACT: ").append(role).append(System.lineSeparator());
         sb.append("Первая строка ответа: [").append(role).append("]. Первая строка PS-блока: Write-Output \"ROLE: ").append(role).append("\" в кавычках.");
         sb.append(System.lineSeparator()).append(System.lineSeparator());
-        sb.append(SystemInstructionProvider.getFormatReminder());
+        sb.append(formatFootnote(new ContextPackager().wipCharCount()));
         promptQueue.addDirect(new Prompt(sb.toString(), pending.files(), false));
         AppLogger.info("AutomationLoop: " + triggerName + " overridden by pending user message; role=" + role + ", pendingLen=" + pending.text().length() + ", files=" + pending.files().size());
         return true;
@@ -2240,7 +2244,8 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
         return "### EXECUTION_ERROR" + System.lineSeparator() + reason + System.lineSeparator()
 
-                + "### EXIT_CODE" + System.lineSeparator() + "-1";
+                + "### EXIT_CODE" + System.lineSeparator() + "-1" + System.lineSeparator()
+                + formatFootnote(new ContextPackager().wipCharCount());
 
     }
 
@@ -2276,6 +2281,11 @@ public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
 
     }
 
+
+    private static String formatFootnote(int wipChars) {
+        return SystemInstructionProvider.getFormatReminder() + System.lineSeparator()
+                + PromptBuilder.wipSizeIndicator(wipChars);
+    }
 
     static int contextBudgetFor(int fixedLen, int configuredCap) {
         if (fixedLen + configuredCap <= MAX_TOTAL) {

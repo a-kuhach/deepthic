@@ -209,4 +209,19 @@ class ContextPackagerTest {
         if (end < 0) end = result.length() - sep.length();
         return result.substring(start, end);
     }
+    @Test
+    void wipCharCountReadsRuntimeWipFileInChars() throws Exception {
+        Files.writeString(tempDir.resolve("WIP.md"), "abcde");
+        ContextPackager cp = new ContextPackager(tempDir);
+        assertEquals(5, cp.wipCharCount());
+        Files.writeString(tempDir.resolve("WIP.md"), "\u00e9".repeat(10));
+        assertEquals(10, cp.wipCharCount(), "chars not bytes");
+    }
+
+    @Test
+    void wipCharCountMissingFileYieldsZero() {
+        ContextPackager cp = new ContextPackager(tempDir.resolve("missing"));
+        assertEquals(0, cp.wipCharCount());
+    }
+
 }

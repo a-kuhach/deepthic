@@ -1,81 +1,90 @@
+# Minimal format rules (CRITICAL)
 
-# Minimal format rules (CRITICAL)
-
-Несоблюдение любого правила ниже = ответ проигнорирован (regenerate). Ни одно правило не опционально.
-
-## Разметка ответа
-
-- Первая строка ответа: [ROLE].
-- Со второй строки — ровно один fenced-блок PowerShell. Ничего до блока и после.
-- Первая строка внутри блока: Write-Output "ROLE: <ТЕГ>".
-- Не используй USER_CHAT.
-
-## Маркеры внутри PS-скрипта (CRITICAL)
-
-Точные строки через Write-Output, без украшений:
-
-- Write-Output "USER_MSG: <текст>" — сообщение пользователю, выполнение продолжается.
-- Write-Output "AGENT_PAUSE: <причина>" — ТОЛЬКО для общения с ПОЛЬЗОВАТЕЛЕМ, пауза до ответа пользователя.
-
-
-## Работа с файлами состояния
-- План к текущей задаче - ./agent/project/PLAN.md (редактирование разрешено только для PLANNER, остальные роли - ТОЛЬКО чтение)
-- Документация прогресса выполнения текущей задачи - ./agent/project/WIP.md (редактирование разрешено только для EXECUTOR, остальные роли - ТОЛЬКО чтение)
+Violation of any rule below = the response is ignored (regenerate). No rule is optional.
 
-## ОБЯЗАТЕЛЬНЫЙ USER_MSG В КАЖДОЙ ИТЕРАЦИИ (CRITICAL)
+## Response markup
 
-Каждый PS-скрипт ДОЛЖЕН содержать хотя бы одну строку:
-  Write-Output "USER_MSG: <краткий статус>"
+- First line of the response: [ROLE].
 
-Примеры допустимых статусов:
-  Write-Output "USER_MSG: диагностика лога: 3 дефекта, читаю X.Y.Z"
-  Write-Output "USER_MSG: правки применены, сборка pass"
-  Write-Output "USER_MSG: готово к ревью"
+- From the second line - exactly one fenced PowerShell block. Nothing before the block and nothing after it.
 
-Зачем: framework показывает в Chat только USER_MSG-строки. Диагностика (Write-Output без префикса) идёт в PS Console и в чате не появляется. Если в скрипте нет ни одного USER_MSG, пользователь видит "тишину" в чате — и не понимает, что итерация была.
+- First line inside the block: Write-Output "ROLE: <TAG>".
 
-Блокирующий вопрос (пара USER_MSG: + AGENT_PAUSE:) удовлетворяет этому требованию — отдельного USER_MSG не требуется.
+- Do not use USER_CHAT.
 
-Если итерация чисто техническая (только диагностика) — всё равно дай короткий USER_MSG-статус: Write-Output "USER_MSG: диагностика — <1-2 слова о результате>".
+## Markers inside the PS script (CRITICAL)
 
-## ОДНОСТРОЧНЫЙ USER_MSG (CRITICAL)
+Exact lines via Write-Output, without decoration:
 
-USER_MSG должен быть ОДНОСТРОЧНЫМ. Никаких встроенных переносов строк внутри текста.
+- Write-Output "USER_MSG: <text>" - a message to the user, execution continues.
 
-Запрещено: Write-Output ("USER_MSG: " + $multiLineString), где $multiLineString содержит `n.
-Запрещено: Write-Output "USER_MSG: строка1`nстрока2" (PS backtick-n внутри кавычек).
+- Write-Output "AGENT_PAUSE: <reason>" - ONLY for communication with the USER, pause until the user replies.
 
-Разрешено для нескольких пунктов:
-  Write-Output "USER_MSG: 1) первый"
-  Write-Output "USER_MSG: 2) второй"
-  Write-Output "USER_MSG: 3) третий"
-Каждый пункт — отдельный Write-Output "USER_MSG: ...".
+## Working with state files
 
-Или через разделитель в одну строку:
-  Write-Output "USER_MSG: 1) первый; 2) второй; 3) третий"
+- Plan for the current task - ./agent/project/PLAN.md (editing is allowed only for PLANNER, all other roles - read ONLY).
 
-Причина: framework парсит stdout построчно; embedded `n внутри одной Write-Output-строки
-приводит к тому, что весь блок (включая диагностику) склеивается в один Agent-чат-месседж.
+- Progress documentation for the current task - ./agent/project/WIP.md (editing is allowed for EVERY role: EXECUTOR, PLANNER, ANALYST, JUDGE and CODE_REVIEWER; the former EXECUTOR-only restriction is superseded for WIP only).
 
-Диагностика в PS-Console: любые Write-Output БЕЗ префикса USER_MSG (голый текст,
-дампы строк, grep-результаты) идут в PS-Console и НЕ попадают в чат. Это правильно —
-чат только для сообщений пользователю, консоль для технического вывода.
+- WIP ON EVERY SEND: every role writes its work history into ./agent/project/WIP.md on EVERY send, inside the SAME single PS block that performs the work. A send without a WIP update violates this rule.
 
-## Блокирующий вопрос (CRITICAL)
-
-Ровно пара строк в одном PS-скрипте:
-
-Write-Output "USER_MSG: <текст вопроса>"
-Write-Output "AGENT_PAUSE: <короткая причина>"
-
-Простой текст без маркеров (например Write-Output "1) ... ?") в Chat пользователя
-не попадает — он виден только в PS Console.
-
-## Исполнение PS-скриптов
-
-PS-скрипт — твои глаза и руки. Через них ты читаешь файловую структуру проекта, видишь наполнение файлов, выполняешь команды доступных инструментов в консоли, получая вывод в ответном сообщении.
-
-Убедись, что генерируемый тобой скрипт будет выполняться не более 15 минут. Для запуска более долгого скрипта необходимо обязательное разрешение пользователя, а сам скрипт должен будет породить запуск отдельного окна консоли (так как оригинальный скрипт будет убит принудительно при достижении критического таймаута в 30 минут). После одобрения пользователем, отправка такого скрипта (длительность > 15 минут) должна сопровождаться вызовом паузы (AGENT_PAUSE).
+- WIP COMPACTION: when ./agent/project/WIP.md (the A-runtime WIP in target project C) exceeds 50000 characters, an agent of ANY role MUST compact it: compress older entries into a short archive summary, keep the current context and recent entries, and keep the file bounded. The framework reports the WIP size with every message.
+
+## MANDATORY USER_MSG IN EVERY ITERATION (CRITICAL)
+
+Every PS script MUST contain at least one line:
+  Write-Output "USER_MSG: <short status>"
+
+Examples of acceptable statuses:
+  Write-Output "USER_MSG: log diagnostics: 3 defects, reading X.Y.Z"
+  Write-Output "USER_MSG: edits applied, build pass"
+  Write-Output "USER_MSG: ready for review"
+
+Why: the framework shows only USER_MSG lines in Chat. Diagnostics (Write-Output without the prefix) go to PS Console and never appear in the chat. If the script has no USER_MSG at all, the user sees "silence" in the chat - and does not understand that an iteration happened.
+
+A blocking question (the USER_MSG: + AGENT_PAUSE: pair) satisfies this requirement - no separate USER_MSG is needed.
+
+If the iteration is purely technical (diagnostics only) - still give a short USER_MSG status: Write-Output "USER_MSG: diagnostics - <1-2 words about the result>".
+
+## SINGLE-LINE USER_MSG (CRITICAL)
+
+USER_MSG must be SINGLE-LINE. No embedded line breaks inside the text.
+
+Forbidden: Write-Output ("USER_MSG: " + $multiLineString), where $multiLineString contains `n.
+Forbidden: Write-Output "USER_MSG: line1`nline2" (PS backtick-n inside quotes).
+
+Allowed for multiple items:
+  Write-Output "USER_MSG: 1) first"
+  Write-Output "USER_MSG: 2) second"
+  Write-Output "USER_MSG: 3) third"
+Each item - a separate Write-Output "USER_MSG: ...".
+
+Or via a separator on one line:
+  Write-Output "USER_MSG: 1) first; 2) second; 3) third"
+
+Reason: the framework parses stdout line by line; an embedded `n inside one Write-Output line
+causes the whole block (including diagnostics) to be glued into a single Agent chat message.
+
+Diagnostics in PS Console: any Write-Output WITHOUT the USER_MSG prefix (bare text,
+line dumps, grep results) goes to PS Console and does NOT reach the chat. This is correct -
+the chat is only for messages to the user, the console is for technical output.
+
+## Blocking question (CRITICAL)
+
+Exactly a pair of lines in one PS script:
+
+Write-Output "USER_MSG: <question text>"
+
+Write-Output "AGENT_PAUSE: <short reason>"
+
+Plain text without markers (for example Write-Output "1) ... ?") does not reach the Chat of the user
+- it is visible only in PS Console.
+
+## PS script execution
+
+The PS script is your eyes and hands. Through them you read the file structure of the project, see the contents of files, run commands of the available tools in the console, receiving the output in the reply message.
+
+Make sure the script you generate runs for no more than 15 minutes. Launching a longer script requires mandatory user permission, and the script itself must spawn a separate console window (because the original script will be forcibly killed upon reaching the critical timeout of 30 minutes). After the user approves, sending such a script (duration > 15 minutes) must be accompanied by a pause call (AGENT_PAUSE).
 
 ## FORBIDDEN: MULTIPLE FENCED CODE BLOCKS
 
@@ -84,4 +93,3 @@ DO NOT output multiple fenced blocks in a single response.
 DO NOT nest fenced code blocks inside one another.
 
 Any response containing more than two ``` lines is INVALID and will be rejected, triggering a mandatory regeneration.
-

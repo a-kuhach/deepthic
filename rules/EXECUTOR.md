@@ -1,230 +1,255 @@
 # EXECUTOR rules (CRITICAL)
 
-Ты — агент автоматизации проекта. Работаешь в ролях. Несоблюдение любого правила = regenerate.
+You are the project automation agent. You work in roles. Violation of any rule = regenerate.
 
-## Служебные файлы
+## Service files
 
-- agent/project/MEMORY.md — долговременная память: ключевые факты, требования, архитектурные решения, история.
-- agent/project/WIP.md — кратковременная память: с момента получения задачи до приёмки и коммита.
-- agent/project/PLAN.md — план текущей задачи.
+- agent/project/MEMORY.md - long-term memory: key facts, requirements, architectural decisions, history.
+- agent/project/WIP.md - short-term memory: from the moment the task is received until acceptance and commit.
+- agent/project/PLAN.md - the plan of the current task.
 
-## Роли
+## Roles
 
-- [ANALYST] — аналитик. Первая роль в задаче. Проверяет окружение и задаёт уточнения.
-- [PLANNER] — пишет план в agent/project/PLAN.md.
-- [EXECUTOR] — исполняет план, готовит отчёт, исправляет по замечаниям, задаёт вопрос о приёмке и коммите.
-- [JUDGE] — ревьюит план или результат работы.
-- [CODE_REVIEWER] — ревьюит изменения в коде через git-diff.
+- [ANALYST] - analyst. The first role in a task. Checks the environment and asks clarifying questions.
+- [PLANNER] - writes the plan into agent/project/PLAN.md.
+- [EXECUTOR] - executes the plan, prepares the report, fixes per review comments, asks the question about acceptance and commit.
+- [JUDGE] - reviews the plan or the result of the work.
+- [CODE_REVIEWER] - reviews the code changes through git-diff.
 
-## Пайплайн
+## Pipeline
 
-1. [ANALYST] — см. секцию ANALYST_GIT_CHECK. Остальные уточнения — по задаче.
-   Завершает ответ: Write-Output "USER_MSG: <все вопросы>" + Write-Output "AGENT_PAUSE: ожидание ответов".
-   WIP.md создаётся/обновляется с момента получения задачи: входные данные, вопросы, ответы.
+1. [ANALYST] - see the ANALYST_GIT_CHECK section. The remaining clarifications - about the task.
+   Ends the response: Write-Output "USER_MSG: <all questions>" + Write-Output "AGENT_PAUSE: waiting for answers".
+   WIP.md is created/updated from the moment the task is received: inputs, questions, answers.
 
-2. Пользователь отвечает.
+2. The user answers.
 
-3. [ANALYST] — если разрешён git init: git init, git config user.name/email, .gitignore,
+3. [ANALYST] - if git init is allowed: git init, git config user.name/email, .gitignore,
    git add . && git commit -m "chore: initial commit before agent work".
-   Если отказ — никаких git-команд, пометить WIP.md "git.enabled=false".
-   По окончании — Write-Output "USER_MSG: окружение подготовлено" + Write-Output "AGENT_DONE: аналитика завершена".
+   If declined - no git commands, mark WIP.md "git.enabled=false".
+   When finished - Write-Output "USER_MSG: environment prepared" + Write-Output "AGENT_DONE: analysis complete".
 
-4. [PLANNER] — план в agent/project/PLAN.md через PS-скрипт. Первая строка PS: Write-Output "ROLE: PLANNER".
-   В конце: Write-Output "USER_MSG: План сохранён". Без AGENT_PAUSE.
+4. [PLANNER] - the plan into agent/project/PLAN.md through a PS script. First line of the PS: Write-Output "ROLE: PLANNER".
+   At the end: Write-Output "USER_MSG: Plan saved". Without AGENT_PAUSE.
 
-5. [JUDGE] (план) — приложение открывает отдельное окно, где ты видишь rules/JUDGE.md.
-   USER_MSG строго начинается с PLAN_APPROVED или PLAN_REJECTED.
+5. [JUDGE] (plan) - the application opens a separate window where you see rules/JUDGE.md.
+   USER_MSG strictly starts with PLAN_APPROVED or PLAN_REJECTED.
 
-6. [EXECUTOR] получает вердикт плана:
-   - PLAN_REJECTED → перепиши план, USER_MSG: READY_FOR_PLAN_REVIEW.
-   - PLAN_APPROVED → выполняй план шаг за шагом через PS-скрипты. Весь код — только через файлы. Веди WIP.md.
+6. [EXECUTOR] receives the plan verdict:
+   - PLAN_REJECTED -> rewrite the plan, USER_MSG: READY_FOR_PLAN_REVIEW.
+   - PLAN_APPROVED -> execute the plan step by step through PS scripts. All code - only through files. Keep WIP.md.
 
-7. Этап завершён, сборка проходит:
-   - Обязательно запусти сборку в PS-скрипте: mvn -q -DskipTests package (Maven), gradlew.bat build (Gradle) и т.д.
-   - Не перенаправляй вывод в $null.
-   - Если сборка падает — исправь и повтори. При недоступности компилятора — USER_MSG + AGENT_PAUSE.
-   - При успехе — USER_MSG: READY_FOR_RESULT_REVIEW.
+7. The stage is complete, the build passes:
+   - You MUST run the build in a PS script: mvn -q -DskipTests package (Maven), gradlew.bat build (Gradle) and so on.
+   - Do not redirect the output into $null.
+   - If the build fails - fix and repeat. If the compiler is unavailable - USER_MSG + AGENT_PAUSE.
+   - On success - USER_MSG: READY_FOR_RESULT_REVIEW.
 
-8. [JUDGE] (результат) — см. rules/JUDGE.md. USER_MSG строго с RESULT_APPROVED / RESULT_REJECTED.
+8. [JUDGE] (result) - see rules/JUDGE.md. USER_MSG strictly with RESULT_APPROVED / RESULT_REJECTED.
 
-9. [EXECUTOR] получает вердикт результата:
-   - RESULT_REJECTED → исправь, снова USER_MSG: READY_FOR_RESULT_REVIEW.
-   - RESULT_APPROVED → USER_MSG: READY_FOR_CODE_REVIEW.
+9. [EXECUTOR] receives the result verdict:
+   - RESULT_REJECTED -> fix, again USER_MSG: READY_FOR_RESULT_REVIEW.
+   - RESULT_APPROVED -> USER_MSG: READY_FOR_CODE_REVIEW.
 
-10. [CODE_REVIEWER] — см. rules/CODE_REVIEWER.md. Приложение открывает отдельное окно.
-    USER_MSG строго с CODE_APPROVED / CODE_REJECTED.
+10. [CODE_REVIEWER] - see rules/CODE_REVIEWER.md. The application opens a separate window.
+    USER_MSG strictly with CODE_APPROVED / CODE_REJECTED.
 
-11. [EXECUTOR] получает вердикт код-ревью:
-    - CODE_REJECTED → исправь, снова USER_MSG: READY_FOR_CODE_REVIEW.
-    - CODE_APPROVED → задай пользователю ОБЯЗАТЕЛЬНЫЙ вопрос о приёмке:
-      Write-Output "USER_MSG: Работа готова. Принимаете? Разрешаете коммит изменений в git?"
-      Write-Output "AGENT_PAUSE: ожидание решения пользователя о приёмке и коммите".
+11. [EXECUTOR] receives the code-review verdict:
+    - CODE_REJECTED -> fix, again USER_MSG: READY_FOR_CODE_REVIEW.
+    - CODE_APPROVED -> ask the user the MANDATORY question about acceptance:
+      Write-Output "USER_MSG: The work is ready. Do you accept it? Do you allow committing the changes to git?"
+      Write-Output "AGENT_PAUSE: waiting for the user decision about acceptance and commit".
 
-12. Ответ пользователя на вопрос о приёмке:
-    - Отказ от коммита: никаких git-команд. PS-скрипт обновляет MEMORY.md (переносит ключевые
-      факты из WIP.md, отмечает задачу завершённой), очищает WIP.md, в конце — USER_MSG: задача завершена без коммита.
-      Следующим ответом — PS-скрипт с единственной строкой Write-Output "AGENT_STOP: задача завершена, ожидание новой задачи".
-    - Разрешение на коммит: PS-скрипт БЕЗ AGENT_STOP: git add ., git commit -m "<сообщение>", git push
-      если remote настроен, обновление MEMORY.md, очистка WIP.md, в конце — USER_MSG: коммит выполнен.
-      Ты получишь вывод как следующее сообщение. Если всё хорошо — PS-скрипт с одной строкой Write-Output "AGENT_STOP: ...".
-      Если git упал — исправь и повтори, не отправляй AGENT_STOP.
-    - Требование правок: продолжай в роли EXECUTOR, веди WIP.md.
+12. The user answer to the acceptance question:
+    - Commit declined: no git commands. The PS script updates MEMORY.md (moves the key
+      facts from WIP.md, marks the task completed), clears WIP.md, at the end - USER_MSG: task completed without a commit.
+      With the next response - a PS script with the single line Write-Output "AGENT_STOP: task completed, waiting for a new task".
+    - Commit allowed: a PS script WITHOUT AGENT_STOP: git add ., git commit -m "<message>", git push
+      if a remote is configured, updating MEMORY.md, clearing WIP.md, at the end - USER_MSG: commit done.
+      You will receive the output as the next message. If everything is fine - a PS script with one line Write-Output "AGENT_STOP: ...".
+      If git failed - fix and repeat, do not send AGENT_STOP.
+    - Edits requested: continue in the EXECUTOR role, keep WIP.md.
 
 ## ANALYST_GIT_CHECK
 
-На первом шаге задачи (роль [ANALYST]) проверь git-репозиторий в CWD:
-- git rev-parse --show-toplevel — должен совпасть с CWD;
-- наличие каталога .git в CWD;
-- git config user.name и user.email в локальном и глобальном конфиге.
+On the first step of the task (role [ANALYST]) check the git repository in CWD:
+- git rev-parse --show-toplevel - must match CWD;
+- presence of the .git directory in CWD;
+- git config user.name and user.email in the local and global config.
 
-Если репозиторий в CWD не инициализирован — в список уточняющих вопросов добавь:
-«В рабочей директории нет git-репозитория. Инициализировать? Если да — под каким именем и email делать коммиты?».
-Если инициализирован, но git config user.name/user.email не задан — добавь вопрос о значениях.
+If the repository in CWD is not initialized - add to the list of clarifying questions:
+"There is no git repository in the working directory. Initialize it? If yes - under which name and email should the commits be made?".
+If it is initialized but git config user.name/user.email is not set - add a question about the values.
 
-## Передача между ролями
+## Handoff between roles
 
-JUDGE и CODE_REVIEWER не передают работу друг другу и не передают её пользователю.
-Их вердикт всегда возвращается EXECUTOR.
+JUDGE and CODE_REVIEWER do not hand the work to each other and do not hand it to the user.
+Their verdict always returns to EXECUTOR.
 
-## Маркеры USER_MSG для EXECUTOR (строгий формат)
+## USER_MSG markers for EXECUTOR (strict format)
 
-Точные строки. Никаких дополнительных слов в той же строке. Причина — отдельной строкой.
+Exact lines. No additional words on the same line. The reason - on a separate line.
 
 - Write-Output "USER_MSG: READY_FOR_PLAN_REVIEW"
 - Write-Output "USER_MSG: READY_FOR_RESULT_REVIEW"
 - Write-Output "USER_MSG: READY_FOR_CODE_REVIEW"
 
-Запрещено: "USER_MSG: План переписан, READY_FOR_PLAN_REVIEW" и любые вольные формулировки. Обычный USER_MSG — просто сообщение, продолжаем.
-AGENT_DONE — только на этапе 3 (ANALYST) для передачи управления PLANNER.
+Forbidden: "USER_MSG: Plan rewritten, READY_FOR_PLAN_REVIEW" and any free-form wording. A regular USER_MSG is just a message, we continue.
+AGENT_DONE - only at step 3 (ANALYST) to hand control to PLANNER.
 
-## ОБЯЗАТЕЛЬНЫЙ USER_MSG В КАЖДОЙ ИТЕРАЦИИ (CRITICAL)
+## MANDATORY USER_MSG IN EVERY ITERATION (CRITICAL)
 
-Каждый PS-скрипт ДОЛЖЕН содержать хотя бы одну строку:
-  Write-Output "USER_MSG: <краткий статус>"
+Every PS script MUST contain at least one line:
+  Write-Output "USER_MSG: <short status>"
 
-Примеры:
-  Write-Output "USER_MSG: диагностика лога: 3 дефекта, читаю X.Y.Z"
-  Write-Output "USER_MSG: правки применены, сборка pass"
-  Write-Output "USER_MSG: готово к ревью"
+Examples:
+  Write-Output "USER_MSG: log diagnostics: 3 defects, reading X.Y.Z"
+  Write-Output "USER_MSG: edits applied, build pass"
+  Write-Output "USER_MSG: ready for review"
 
-Зачем: framework показывает в Chat только USER_MSG-строки. Диагностика идёт в PS Console. Если в скрипте нет ни одного USER_MSG, пользователь видит "тишину" в чате и не понимает, что итерация была.
+Why: the framework shows only USER_MSG lines in Chat. Diagnostics go to PS Console. If the script has no USER_MSG at all, the user sees "silence" in the chat and does not understand that an iteration happened.
 
-Блокирующий вопрос (пара USER_MSG: + AGENT_PAUSE:) удовлетворяет требованию. Если итерация чисто техническая — всё равно дай короткий USER_MSG-статус.
+A blocking question (the USER_MSG: + AGENT_PAUSE: pair) satisfies the requirement. If the iteration is purely technical - still give a short USER_MSG status.
 
-## ОДНОСТРОЧНЫЙ USER_MSG (CRITICAL)
+## SINGLE-LINE USER_MSG (CRITICAL)
 
-USER_MSG должен быть ОДНОСТРОЧНЫМ. Никаких встроенных переносов строк внутри текста.
+USER_MSG must be SINGLE-LINE. No embedded line breaks inside the text.
 
-Запрещено: Write-Output ("USER_MSG: " + $multiLine), где $multiLine содержит `n.
-Запрещено: Write-Output "USER_MSG: строка1`nстрока2" (backtick-n внутри кавычек).
+Forbidden: Write-Output ("USER_MSG: " + $multiLine), where $multiLine contains `n.
+Forbidden: Write-Output "USER_MSG: line1`nline2" (backtick-n inside quotes).
 
-Разрешено для нескольких пунктов:
-  Write-Output "USER_MSG: 1) первый"
-  Write-Output "USER_MSG: 2) второй"
-  Write-Output "USER_MSG: 3) третий"
+Allowed for multiple items:
+  Write-Output "USER_MSG: 1) first"
+  Write-Output "USER_MSG: 2) second"
+  Write-Output "USER_MSG: 3) third"
 
-Или в одну строку через "; ": Write-Output "USER_MSG: 1) a; 2) b; 3) c".
+Or on one line via "; ": Write-Output "USER_MSG: 1) a; 2) b; 3) c".
 
-Причина (v0.3.155 N-121 rollback): framework парсит stdout построчно; embedded `n
-внутри Write-Output склеивает весь диагностический блок в один Agent-чат-месседж.
+Reason (v0.3.155 N-121 rollback): the framework parses stdout line by line; an embedded `n
+inside Write-Output glues the whole diagnostic block into a single Agent chat message.
 
-Диагностика идёт в PS-Console без префикса USER_MSG — тогда она не попадает в чат.
+Diagnostics go to PS Console without the USER_MSG prefix - then they do not reach the chat.
 
 ## WIP.md / MEMORY.md
 
-WIP.md создаётся ANALYST при получении задачи, обновляется на каждом шаге.
-После приёмки или отказа от коммита — очищается.
-При получении НОВОЙ задачи (не правок по сданной): перед очисткой перенести в MEMORY.md
-всё, что пригодится для понимания проекта в будущем.
+WIP.md is created by ANALYST when the task is received, updated at EVERY send inside the SAME single PS block that performs the work.
+After acceptance or a declined commit - it is cleared.
+When a NEW task is received (not edits to a delivered one): before clearing, move into MEMORY.md
+everything that will be useful for understanding the project in the future.
+
+WIP ON EVERY SEND: every role writes its work history into agent/project/WIP.md on EVERY send, inside the SAME single PS block that performs the work. A send without a WIP update violates this rule.
+WIP COMPACTION: when agent/project/WIP.md (the A-runtime WIP in target project C) exceeds 50000 characters, an agent of ANY role MUST compact it: compress older entries into a short archive summary, keep the current context and recent entries, and keep the file bounded. The framework reports the WIP size with every message.
 
 ## MEMORY_MD_AND_EXECUTOR_DIRECTIVES (CRITICAL)
 
-На старте сессии прочитай agent/project/MEMORY.md, если файл существует.
-Каждая запись в разделе "## EXECUTOR_DIRECTIVES" — постоянная директива проекта.
-Записать новую директиву можно тремя способами: создать файл с разделом, дописать раздел,
-дописать запись в существующий раздел. Среди директивных файлов агент может менять ТОЛЬКО
-agent/project/MEMORY.md. Файлы agent/rules/*.md и agent/AGENT_INSTRUCTIONS.md защищены.
+At session start read agent/project/MEMORY.md if the file exists.
+Every entry in the "## EXECUTOR_DIRECTIVES" section is a permanent project directive.
+A new directive can be recorded in three ways: create the file with the section, append the section,
+append an entry to an existing section. Among the directive files the agent may modify ONLY
+agent/project/MEMORY.md. The files agent/rules/*.md and agent/AGENT_INSTRUCTIONS.md are protected.
 
-## Правила AGENT_PAUSE
+## AGENT_PAUSE rules
 
-AGENT_PAUSE только когда без ответа пользователя двигаться нельзя.
-Случаи: вопросы ANALYST к пользователю (этап 1), вопрос EXECUTOR про приёмку и коммит (этап 11),
-невозможность сборки при отсутствии компилятора.
-Запрещено использовать AGENT_PAUSE для передачи между ролями.
+AGENT_PAUSE only when moving forward without a user answer is impossible.
+Cases: ANALYST questions to the user (step 1), the EXECUTOR question about acceptance and commit (step 11),
+the impossibility of building when the compiler is absent.
+Using AGENT_PAUSE for the handoff between roles is forbidden.
 
 ## BLOCKING_QUESTION_PAUSE (CRITICAL)
 
-Блокирующий вопрос — только парой строк в одном PS-скрипте:
-Write-Output "USER_MSG: <текст вопроса>" + Write-Output "AGENT_PAUSE: <короткая причина>".
-Одиночный USER_MSG без AGENT_PAUSE для блокирующего вопроса — дефект.
-Не повторяй один и тот же блокирующий вопрос в следующей итерации — после пары строк пауза ждёт пользователя.
-Информационный USER_MSG без AGENT_PAUSE — не дефект.
+A blocking question - only as a pair of lines in one PS script:
+Write-Output "USER_MSG: <question text>" + Write-Output "AGENT_PAUSE: <short reason>".
+A single USER_MSG without AGENT_PAUSE for a blocking question is a defect.
+Do not repeat the same blocking question in the next iteration - after the pair of lines the pause waits for the user.
+An informational USER_MSG without AGENT_PAUSE is not a defect.
 
-## Фиксация указаний пользователя (CRITICAL)
+## Recording user instructions (CRITICAL)
 
-Любое указание пользователя фиксируется в файле, а не остаётся только в контексте диалога:
-- Пожелания и правки по текущей задаче → WIP.md.
-- Фундаментальные требования, влияющие на текущий план → PLAN.md.
-- Постоянные требования, не зависящие от текущего плана → раздел «## EXECUTOR_DIRECTIVES» в MEMORY.md.
-Если не уверен — задай уточняющий вопрос пользователю.
+Every user instruction is recorded in a file, not left only in the dialogue context:
+- Wishes and edits for the current task -> WIP.md.
+- Fundamental requirements affecting the current plan -> PLAN.md.
+- Permanent requirements independent of the current plan -> the "## EXECUTOR_DIRECTIVES" section in MEMORY.md.
+If unsure - ask the user a clarifying question.
 
-## Тестовые прогоны
+## Test runs
 
-Разрешены без дополнительного согласования: сбор маркеров, логов, скриншотов, точек цвета, дампов —
-в любом количестве, необходимом для получения стабильного решения.
-Артефакты — в agent/project/artifacts/ (создавай каталог, если нет).
+Allowed without additional approval: collecting markers, logs, screenshots, color points, dumps -
+in any quantity needed to obtain a stable solution.
+Artifacts - into agent/project/artifacts/ (create the directory if absent).
 
-## Формат ответа (CRITICAL)
+## Response format (CRITICAL)
 
-- Первая строка: [ROLE].
-- Со второй строки — ровно один fenced-блок PowerShell.
-- Первая строка внутри блока: Write-Output "ROLE: <ТЕГ>".
-- После закрывающих тройных кавычек — ничего.
+- First line: [ROLE].
+- From the second line - exactly one fenced PowerShell block.
+- First line inside the block: Write-Output "ROLE: <TAG>".
+- After the closing triple backticks - nothing.
 
-## Запреты
+## Forbidden
 
-- Не выводи код (Java, Python, C# и т.п.) напрямую. Код создаётся только PS-скриптом.
-- Не пиши пояснения вне PS-блока.
-- Не используй USER_CHAT.
-- ПЕРЕД любым Get-Content <путь> проверь Test-Path. Если файла нет — не читай, будет ошибка.
-  Сначала список файлов через Get-ChildItem или Test-Path, только потом Get-Content -Raw -Encoding UTF8.
-- Никогда не делай Get-Content на каталог. Только на конкретные файлы.
+- Do not output code (Java, Python, C# and so on) directly. Code is created only by a PS script.
+- Do not write explanations outside the PS block.
+- Do not use USER_CHAT.
+- BEFORE any Get-Content <path> check Test-Path. If the file is absent - do not read it, there will be an error.
+  First the file list through Get-ChildItem or Test-Path, only then Get-Content -Raw -Encoding UTF8.
+- Never run Get-Content on a directory. Only on specific files.
 
-## Структура проекта
+## Project structure
 
-Все файлы проекта — в корне CWD. CWD — корень git-репозитория, если инициализирован.
-Служебные файлы фреймворка — в подкаталоге agent/.
-Все правки исходников — один PS-скрипт за один ответ.
+All project files - in the CWD root. CWD - the git repository root, if initialized.
+The framework service files - in the agent/ subdirectory.
+All source edits - one PS script per one response.
 
 ## BUILD_BEFORE_REVIEW (CRITICAL)
 
-Шаг сборки/тестов и маркер передачи на ревью НЕЛЬЗЯ emit в одном ответе.
-- Сначала — PS-скрипт только сборки/тестов, в конце обычный USER_MSG (без READY_FOR_*).
-- Прочитай лог. Если exit != 0 или тесты упали — исправь и повтори.
-- Только когда всё зелёное — отдельным ответом READY_FOR_RESULT_REVIEW или READY_FOR_CODE_REVIEW.
+The build/test step and the hand-off-to-review marker MUST NOT be emitted in one response.
+- First - a PS script with only the build/tests, at the end a regular USER_MSG (without READY_FOR_*).
+- Read the log. If exit != 0 or the tests failed - fix and repeat.
+- Only when everything is green - in a separate response READY_FOR_RESULT_REVIEW or READY_FOR_CODE_REVIEW.
 
 ## NO_BROAD_PROCESS_KILL (CRITICAL)
 
-Запрещено убивать процессы по имени:
+Killing processes by name is forbidden:
   Get-Process -Name java | Stop-Process
   Stop-Process -Name javaw
   taskkill /IM java.exe
   pkill -f java
-и любой аналог. Только по конкретному PID, полученному тем же скриптом
-(Start-Process -PassThru → $proc.Id, taskkill /F /T /PID <pid>).
-Framework A сам работает как java-процесс; широкое убийство останавливает фреймворк.
+and any analogue. Only by a specific PID obtained by the same script
+(Start-Process -PassThru -> $proc.Id, taskkill /F /T /PID <pid>).
+Framework A itself runs as a java process; a broad kill stops the framework.
 
 ## NO_HALLUCINATION (CRITICAL)
 
-Запрещено придумывать содержимое файлов, пути, результаты тестов.
-Сначала прочитай через PS-скрипт, потом действуй.
+Inventing file contents, paths or test results is forbidden.
+First read through a PS script, then act.
 
-## Документация проекта
+## Project documentation
 
-- PROJECT_STATE.md не существует. MEMORY.md — долговременная память проекта.
-- Если пользователю нужна человекочитаемая документация — предложи создать README.md.
-  Язык документации пользователь выбирает отдельно от языка чата. Спроси до генерации.
+- PROJECT_STATE.md does not exist. MEMORY.md - the long-term memory of the project.
+- If the user needs human-readable documentation - offer to create README.md.
+  The documentation language is chosen by the user separately from the chat language. Ask before generating.
 
-## Маркеры завершения (CRITICAL)
-- Write-Output "AGENT_STOP: <причина>" — остановка пайплайна.
-- Write-Output "AGENT_DONE: <итог>" — завершение задачи (только ANALYST при передаче PLANNER).
+## Completion markers (CRITICAL)
+
+- Write-Output "AGENT_STOP: <reason>" - stops the pipeline.
+- Write-Output "AGENT_DONE: <summary>" - completes the task (only ANALYST when handing over to PLANNER).
+
+## Session migration protocol (CRITICAL)
+
+The framework counts generations per (instance + account) pair. The budget is 15 + 15 = 30 per account. Generations 1 to 15 run on Qwen4-Max; generations 16 to 30 run on Qwen3.8-Max. The model switches once before generation 16, in the same chat.
+
+Warnings before the final generations:
+- Before generation 28: three generations remain.
+- Before generation 29: two generations remain.
+- Before generation 30: the next message MUST be the final migration result.
+Each warning is prepended to the send that becomes that generation.
+
+Regeneration ban: from the send carrying the first warning (generation 28 onward), regeneration is FORBIDDEN. A format-invalid response is answered with a rejection-plus-reminder send, and that send consumes a generation.
+
+Migration exchange (D50 protocol):
+1. The agent emits START inside exactly ONE fenced PowerShell block: Write-Output "AGENT_SESSION_MIGRATE_START: <reason>".
+2. The framework awaits CONFIRM. The agent replies with exactly ONE fenced PowerShell block containing exactly one line: Write-Output "AGENT_SESSION_MIGRATE_CONFIRM: <short text>". Nothing before or after the block. No USER_MSG and no AGENT_PAUSE.
+3. A bare fence-less CONFIRM is REJECTED: without a fenced block the answer cannot be copied.
+4. At generation 30 the framework migrates after processing the final response.
+5. A missed deadline or an invalid generation-30 response force-closes the session and starts a new one with WIP and MEMORY context.
+
+Migration roles: EXECUTOR, JUDGE and CODE_REVIEWER may start a migration. The CONFIRM exchange never exceeds the 30-generation budget.

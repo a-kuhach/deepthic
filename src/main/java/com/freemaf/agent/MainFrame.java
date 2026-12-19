@@ -3250,7 +3250,9 @@ try {
 
         }
 
-        String restartPrompt = PromptBuilder.buildFollowUp(SystemInstructionProvider.getFormatReminder(),
+        String restartPrompt = PromptBuilder.buildFollowUp(
+                SystemInstructionProvider.getFormatReminder() + System.lineSeparator()
+                        + PromptBuilder.wipSizeIndicator(new ContextPackager().wipCharCount()),
 
                 "### WIP.md" + System.lineSeparator() + wip + System.lineSeparator()
 

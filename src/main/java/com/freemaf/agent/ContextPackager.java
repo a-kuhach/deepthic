@@ -34,6 +34,10 @@ public final class ContextPackager {
         return existing;
     }
 
+    public int wipCharCount() {
+        return readOrEmpty(projectDir.resolve("WIP.md")).length();
+    }
+
     public String buildContext() {
         return buildContext(DEFAULT_MAX_CHARS);
     }

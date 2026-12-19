@@ -1,6 +1,7 @@
 package com.freemaf.agent;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class PromptBudgetInvariantsTest {
@@ -72,4 +73,45 @@ final class PromptBudgetInvariantsTest {
         assertTrue(margin >= 11072);
         assertTrue(margin >= 524);
     }
+    @Test
+    void formatReminderFootnoteIsAsciiAndAtMost400Chars() {
+        String r = PromptBuilder.FORMAT_REMINDER;
+        assertTrue(r.length() > 0 && r.length() <= 400, "footnote length " + r.length());
+        assertTrue(r.matches("[\\x00-\\x7F]*"), "footnote must be ASCII");
+        assertTrue(r.contains("FIRST"), "must point at the first message");
+        assertTrue(r.contains("rejected"), "must state the rejection consequence");
+    }
+
+    @Test
+    void formatReminderNamesDirectivesAndDropsExpansion() {
+        String r = PromptBuilder.FORMAT_REMINDER;
+        assertTrue(r.contains("[ROLE]"));
+        assertTrue(r.contains("PowerShell"));
+        assertTrue(r.contains("USER_MSG"));
+        assertTrue(r.contains("AGENT_PAUSE"));
+        assertTrue(r.contains("WIP.md"));
+        assertFalse(r.contains("WRONG"), "WRONG expansion deleted");
+        assertFalse(r.contains("CORRECT"), "CORRECT expansion deleted");
+    }
+
+    @Test
+    void wipSizeIndicatorCarriesCountAndThreshold() {
+        String s = PromptBuilder.wipSizeIndicator(12345);
+        assertTrue(s.contains("12345"), "count present");
+        assertTrue(s.contains(String.valueOf(AgentConstants.WIP_COMPACTION_THRESHOLD_CHARS)), "threshold from constant");
+        assertTrue(s.matches("[\\x00-\\x7F]*"), "ASCII");
+        assertFalse(s.contains("\n"), "one line");
+        assertFalse(s.contains("\r"), "one line");
+    }
+
+    @Test
+    void wipSizeIndicatorZeroCaseAndThresholdSource() {
+        String z = PromptBuilder.wipSizeIndicator(0);
+        assertTrue(z.contains("0 chars"), "zero case");
+        String n = PromptBuilder.wipSizeIndicator(-5);
+        assertTrue(n.contains("0 chars"), "negative clamped to zero");
+        int thr = AgentConstants.WIP_COMPACTION_THRESHOLD_CHARS;
+        assertTrue(z.contains("above " + thr + " chars"), "threshold source is AgentConstants");
+    }
+
 }

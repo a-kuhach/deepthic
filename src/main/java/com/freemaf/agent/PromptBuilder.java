@@ -4,31 +4,11 @@ package com.freemaf.agent;
 public final class PromptBuilder {
 
     public static final String FORMAT_REMINDER =
-
             "### FORMAT_REMINDER" + System.lineSeparator()
-
-            + "Первая строка ответа: [ROLE]. Первая строка внутри PS-блока: Write-Output \"ROLE: ТЕГ\"." + System.lineSeparator()
-
-            
-+ "REQUIRED: первая строка ответа = [ROLE], где ROLE one of: ANALYST, PLANNER, EXECUTOR, JUDGE, CODE_REVIEWER." + System.lineSeparator()
-            + "REQUIRED: ровно ОДИН fenced PowerShell-блок (```powershell ... ```)." + System.lineSeparator()
-            + "REQUIRED: первая строка внутри блока = Write-Output \"ROLE: <ROLE>\" в двойных кавычках." + System.lineSeparator()
-            + "Ничего вне fenced-блока после закрывающих кавычек." + System.lineSeparator()
-            + System.lineSeparator()
-            + "WRONG examples (will be rejected, regeneration costs a turn):" + System.lineSeparator()
-            + "  X ответ без fenced-блока" + System.lineSeparator()
-            + "  X два fenced-блока в одном ответе" + System.lineSeparator()
-            + "  X [ROLE] отсутствует или вне fenced-блока" + System.lineSeparator()
-            + "  X Write-Output ROLE: EXECUTOR без кавычек (нужно Write-Output \"ROLE: EXECUTOR\")" + System.lineSeparator()
-            + "  X текст после закрывающих ``` (только внутри блока)" + System.lineSeparator()
-            + System.lineSeparator()
-            + "CORRECT skeleton:" + System.lineSeparator()
-            + "  [EXECUTOR]" + System.lineSeparator()
-            + "  ```powershell" + System.lineSeparator()
-            + "  Write-Output \"ROLE: EXECUTOR\"" + System.lineSeparator()
-            + "  Write-Output \"USER_MSG: <status>\"" + System.lineSeparator()
-            + "  <тело скрипта>" + System.lineSeparator()
-            + "  ```" + System.lineSeparator();
+            + "Violating responses are rejected. Obey the formatting rules in the FIRST message of this chat:"
+            + " [ROLE] first line; exactly one fenced PowerShell block; Write-Output \"ROLE: ...\" first inside;"
+            + " nothing outside the block; single-line USER_MSG every send; WIP.md updated in the same block;"
+            + " blocking question = USER_MSG + AGENT_PAUSE pair.";
 
     private PromptBuilder() {}
 
@@ -92,6 +72,12 @@ public final class PromptBuilder {
 
         return sb.toString();
 
+    }
+
+    public static String wipSizeIndicator(int chars) {
+        int safe = Math.max(0, chars);
+        return "[WIP size: " + safe + " chars; compact agent/project/WIP.md above "
+                + AgentConstants.WIP_COMPACTION_THRESHOLD_CHARS + " chars]";
     }
 
 }
