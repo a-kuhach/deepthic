@@ -275,6 +275,29 @@ public final class QwenProfilePool {
         return false;
     }
 
+    // DECISION D72 [j13:S6-6.3.2-R2-APPROVAL] - the add-account recovery was executor-only, so a pause
+    //   caused by REVIEWER exhaustion installed the fresh account as executor and left the reviewer slot
+    //   on the exhausted account; the next reviewer send re-fired the D68 gate forever (C-run 2026-12-20).
+    //   This moves ONLY the reviewer slot. Supersedes the S6 no-Java-edit wording (user approval).
+    /** D72: make the named account the REVIEWER account; the executor slot stays untouched. */
+    public synchronized boolean makeReviewerCurrent(String dirName) {
+        if (dirName == null || dirName.isEmpty()) return false;
+        for (int ii = 0; ii < accounts.size(); ii++) {
+            if (accounts.get(ii).dirName().equals(dirName)) {
+                if (ii == currentIndex) {
+                    AppLogger.warn("QwenProfilePool.makeReviewerCurrent: " + dirName + " is the executor account");
+                    return false;
+                }
+                reviewerIndex = ii;
+                save();
+                AppLogger.info("QwenProfilePool.makeReviewerCurrent: " + dirName + " is now the reviewer account");
+                return true;
+            }
+        }
+        AppLogger.warn("QwenProfilePool.makeReviewerCurrent: unknown dirName " + dirName);
+        return false;
+    }
+
     private int indexOf(String nickname) {
         if (nickname == null) return -1;
         for (int ii = 0; ii < accounts.size(); ii++) {

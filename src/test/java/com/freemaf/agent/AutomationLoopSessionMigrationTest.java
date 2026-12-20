@@ -855,5 +855,43 @@ class AutomationLoopSessionMigrationTest {
                 mock(PowerShellExecutor.class), cfg, boot);
         assertFalse(loop.forceCloseIfBudgetExhausted(), "generation 30 is still allowed");
     }
+
+    @Test
+    void rotationPauseRemembersTheReviewerRole() throws Exception {
+        Config cfg = org.mockito.Mockito.spy(newConfig());
+        AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                mock(StatusMarker.class), mock(PromptQueue.class), mock(QwenSession.class),
+                mock(PowerShellExecutor.class), cfg, mock(com.freemaf.agent.cdp.CdpBootstrap.class));
+        Field role = AutomationLoop.class.getDeclaredField("activeReviewerRole");
+        role.setAccessible(true);
+        role.set(loop, "JUDGE");
+        Field pauseFlag = AutomationLoop.class.getDeclaredField("paused");
+        pauseFlag.setAccessible(true);
+        pauseFlag.setBoolean(loop, true);
+        loop.pauseForAccountRotation("next account is still cooling down: X");
+        assertTrue(loop.isReviewerRotationPause(), "a reviewer-caused pause must be remembered");
+        role.set(loop, null);
+        loop.pauseForAccountRotation("no executor account distinct from the reviewer account");
+        assertFalse(loop.isReviewerRotationPause(), "an executor pause must not look like a reviewer pause");
+    }
+
+    @Test
+    void newProfileResetClearsTheRotationPauseRole() throws Exception {
+        Config cfg = org.mockito.Mockito.spy(newConfig());
+        AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                mock(StatusMarker.class), mock(PromptQueue.class), mock(QwenSession.class),
+                mock(PowerShellExecutor.class), cfg, mock(com.freemaf.agent.cdp.CdpBootstrap.class));
+        Field role = AutomationLoop.class.getDeclaredField("activeReviewerRole");
+        role.setAccessible(true);
+        role.set(loop, "JUDGE");
+        Field pauseFlag = AutomationLoop.class.getDeclaredField("paused");
+        pauseFlag.setAccessible(true);
+        pauseFlag.setBoolean(loop, true);
+        loop.pauseForAccountRotation("next account is still cooling down: X");
+        assertTrue(loop.isReviewerRotationPause());
+        loop.resetMigrationStateForNewProfile();
+        assertFalse(loop.isReviewerRotationPause(), "the reset must end the rotation pause");
+        assertTrue(role.get(loop) != null, "the reviewer step must survive the recovery");
+    }
 }
 

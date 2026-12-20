@@ -467,4 +467,33 @@ class QwenProfilePoolTest {
         assertEquals(21, second.accounts().get(2).reviewerGenerations());
         assertEquals(1767333333333L, second.accounts().get(1).closedAtMs());
     }
+
+    @Test
+    void makeReviewerCurrentMovesOnlyTheReviewerSlot() {
+        QwenProfilePool pool = new QwenProfilePool(scratch);
+        pool.load();
+        pool.insertAsNext("A", "profile-01");
+        pool.insertAsNext("B", "profile-02");
+        pool.insertAsNext("C", "profile-03");
+        int execBefore = pool.currentIndex();
+        assertTrue(pool.makeReviewerCurrent("profile-03"));
+        assertEquals(execBefore, pool.currentIndex());
+        assertEquals("C", pool.reviewerAccount().nickname());
+        assertNotEquals(pool.currentIndex(), pool.reviewerIndex());
+        QwenProfilePool reloaded = new QwenProfilePool(scratch);
+        reloaded.load();
+        assertEquals("C", reloaded.reviewerAccount().nickname());
+    }
+
+    @Test
+    void makeReviewerCurrentRejectsExecutorAndUnknownDirs() {
+        QwenProfilePool pool = new QwenProfilePool(scratch);
+        pool.load();
+        pool.insertAsNext("A", "profile-01");
+        pool.insertAsNext("B", "profile-02");
+        assertFalse(pool.makeReviewerCurrent(pool.current().dirName()));
+        assertFalse(pool.makeReviewerCurrent("profile-99"));
+        assertFalse(pool.makeReviewerCurrent(""));
+        assertFalse(pool.makeReviewerCurrent(null));
+    }
 }

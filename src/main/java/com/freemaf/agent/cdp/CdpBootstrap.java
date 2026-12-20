@@ -1073,7 +1073,10 @@ public final class CdpBootstrap {
         } else {
             activePool.setExecutorGenerations(acc.nickname(), next);
         }
-        if (next == GenerationBudget.TOTAL_BUDGET) {
+        // DECISION D73 [j13:S6-6.3.2-R2-APPROVAL] - closure was written only at exactly 30 and never on
+        //   quota-banner alignment, so an account could stay exhausted with closedAtMs=0 forever and block
+        //   rotation (C-run 2026-12-20: reviewerGenerations=32 with closedAtMs=0).
+        if (next >= GenerationBudget.TOTAL_BUDGET && acc.closedAtMs() == 0L) {
             activePool.setClosedAt(acc.nickname(), System.currentTimeMillis());
             AppLogger.info("CdpBootstrap.recordGeneration: account " + acc.nickname()
                     + " closed at generation " + next + " reviewer=" + reviewer);
@@ -1093,6 +1096,10 @@ public final class CdpBootstrap {
             activePool.setReviewerGenerations(acc.nickname(), aligned);
         } else {
             activePool.setExecutorGenerations(acc.nickname(), aligned);
+        }
+        if (aligned >= GenerationBudget.TOTAL_BUDGET && acc.closedAtMs() == 0L) {
+            activePool.setClosedAt(acc.nickname(), System.currentTimeMillis());
+            AppLogger.info("CdpBootstrap.alignPhase: account " + acc.nickname() + " closed at alignment " + aligned);
         }
         AppLogger.info("CdpBootstrap.alignPhase: " + acc.nickname() + " reviewer=" + reviewer
                 + " aligned " + current + " to " + aligned);

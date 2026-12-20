@@ -74,6 +74,9 @@ public final class AutomationLoop implements Runnable {
     private volatile boolean awaitingNewProfile = false;
     private volatile String cooldownTargetNickname = "";
     private volatile long cooldownTargetClosedAtMs = 0L;
+    // DECISION D72 [j13:S6-6.3.2-R2-APPROVAL] - remember which role caused the rotation pause so the
+    //   add-account recovery can install the fresh account into the starving role slot.
+    private volatile boolean rotationPauseReviewer = false;
     private volatile String pendingPauseOutput = null;
     private volatile boolean terminating = false;
     private volatile java.util.function.Supplier<AutomationLoop> currentLoopSupplier = null;
@@ -157,6 +160,7 @@ public final class AutomationLoop implements Runnable {
         }
 
         paused = false;
+        rotationPauseReviewer = false;
         cooldownTargetNickname = "";
         cooldownTargetClosedAtMs = 0L;
 
@@ -185,6 +189,11 @@ public final class AutomationLoop implements Runnable {
         return awaitingNewProfile;
     }
 
+    /** D72: true when the current rotation pause was caused by the REVIEWER instance budget. */
+    public boolean isReviewerRotationPause() {
+        return paused && rotationPauseReviewer;
+    }
+
     public String cooldownTargetNickname() {
         if (!paused) return "";
         return cooldownTargetNickname;
@@ -209,6 +218,7 @@ public final class AutomationLoop implements Runnable {
         executorContextRequired = true;
         qwenSession.setAwaitingMigrationConfirm(false);
         awaitingNewProfile = false;
+        rotationPauseReviewer = false;
         Prompt unserved = lastUnservedPrompt;
         lastUnservedPrompt = null;
         if (unserved != null) {
@@ -397,8 +407,13 @@ public final class AutomationLoop implements Runnable {
             cooldownTargetClosedAtMs = coolingTarget.closedAtMs();
         }
         AppLogger.warn("AutomationLoop: account rotation paused: " + reason);
+        String pauseRole = activeReviewerRole != null ? activeReviewerRole : "EXECUTOR";
+        String cooling = cooldownTargetNickname.isEmpty() ? ""
+                : " [cooling " + AccountCooldown.formatCountdown(AccountCooldown.remainingMs(
+                        cooldownTargetClosedAtMs, System.currentTimeMillis())) + "]";
         chatConsole.appendSystem("Account rotation required: " + reason
-                + ". Press Play to add one more Qwen account.");
+                + " [role=" + pauseRole + "]" + cooling + ". Press Play to add one more Qwen account.");
+        rotationPauseReviewer = activeReviewerRole != null;
         awaitingNewProfile = true;
         paused = true;
         statusMarker.setState(StatusMarker.State.PAUSED);
@@ -614,8 +629,14 @@ public final class AutomationLoop implements Runnable {
      * real force-close plus a new session carrying WIP and MEMORY context. Until then the run pauses.
      */
     void forceCloseActiveSession(String reason) {
-        AppLogger.warn("AutomationLoop: force-close required: " + reason);
-        chatConsole.appendSystem("Session force-close required: " + reason);
+        String role = activeReviewerRole != null ? activeReviewerRole : "EXECUTOR";
+        int used = nextGenerationNumber() - 1;
+        // DECISION D74 [j13:S6-6.3.2-R2-APPROVAL] - the force-close and rotation texts named neither the
+        //   role nor the counter, so a reviewer-side budget stop read as an executor stop and the cooling
+        //   candidate nickname looked like an active account (C-run 2026-12-20).
+        String ctx = " [role=" + role + ", generations=" + used + "/" + GenerationBudget.TOTAL_BUDGET + "]";
+        AppLogger.warn("AutomationLoop: force-close required: " + reason + ctx);
+        chatConsole.appendSystem("Session force-close required: " + reason + ctx);
         awaitingMigrationConfirm = false;
         migratingRole = null;
         lastWarnedGeneration = 0;

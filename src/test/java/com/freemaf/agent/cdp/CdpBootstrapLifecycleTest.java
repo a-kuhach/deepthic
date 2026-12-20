@@ -731,5 +731,50 @@ class CdpBootstrapLifecycleTest {
         CdpBootstrap bare = newRealMethodsMock();
         org.junit.jupiter.api.Assertions.assertNull(bare.nextReviewerAccount());
     }
+
+    @Test
+    void recordGenerationClosesAccountWhenCounterSkipsThirty() throws Exception {
+        Path scratch = Files.createDirectories(Path.of("agent/cache/_", "s6fixE1-" + System.nanoTime()));
+        try {
+            QwenProfilePool pool = new QwenProfilePool(scratch);
+            pool.load();
+            pool.insertAsNext("A", "profile-01");
+            pool.insertAsNext("B", "profile-02");
+            pool.setReviewerGenerations("B", 31);
+            CdpBootstrap boot = new CdpBootstrap(new Config());
+            Field f = CdpBootstrap.class.getDeclaredField("activePool");
+            f.setAccessible(true);
+            f.set(boot, pool);
+            assertEquals(32, boot.recordGeneration(true));
+            assertTrue(pool.reviewerAccount().closedAtMs() > 0L, "an exhausted account must carry a closure timestamp");
+        } finally {
+            try (var walk = Files.walk(scratch)) {
+                for (Path p : walk.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
+            }
+        }
+    }
+
+    @Test
+    void alignPhaseClosesAccountAtBudgetEnd() throws Exception {
+        Path scratch = Files.createDirectories(Path.of("agent/cache/_", "s6fixE2-" + System.nanoTime()));
+        try {
+            QwenProfilePool pool = new QwenProfilePool(scratch);
+            pool.load();
+            pool.insertAsNext("A", "profile-01");
+            pool.insertAsNext("B", "profile-02");
+            pool.setReviewerGenerations("B", 12);
+            CdpBootstrap boot = new CdpBootstrap(new Config());
+            Field f = CdpBootstrap.class.getDeclaredField("activePool");
+            f.setAccessible(true);
+            f.set(boot, pool);
+            boot.alignPhase(true, 30);
+            assertEquals(30, pool.reviewerAccount().reviewerGenerations());
+            assertTrue(pool.reviewerAccount().closedAtMs() > 0L, "alignment to the budget end must close the account");
+        } finally {
+            try (var walk = Files.walk(scratch)) {
+                for (Path p : walk.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
+            }
+        }
+    }
 }
 

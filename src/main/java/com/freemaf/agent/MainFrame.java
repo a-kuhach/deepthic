@@ -1170,17 +1170,34 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
                     return;
                 }
                 pool.load();
-                if (!pool.makeCurrent(added.dirName())) {
-                    appendSystem("New Qwen account could not become the executor current account.");
-                    return;
-                }
-                appendSystem("New Qwen account is now the executor account: " + added.dirName());
-                cdpBootstrap.relaunchExecutorOnCurrentProfile();
-                cdpBootstrap.ensureExecutorTabFresh();
                 AutomationLoop loop = currentLoop;
+                boolean reviewerPause = loop != null && loop.isReviewerRotationPause();
+                // DECISION D72 [j13:S6-6.3.2-R2-APPROVAL] - recovery used to install the fresh account as
+                //   EXECUTOR even when the pause came from reviewer exhaustion, so the reviewer slot stayed
+                //   on the exhausted account and the D68 gate re-fired forever. Install into the starving
+                //   role slot instead. Supersedes the S6 no-Java-edit wording (user approval 2026-12-20).
+                if (reviewerPause) {
+                    if (!pool.makeReviewerCurrent(added.dirName())) {
+                        appendSystem("New Qwen account could not become the reviewer account.");
+                        return;
+                    }
+                    appendSystem("New Qwen account is now the reviewer account: " + added.dirName());
+                    cdpBootstrap.relaunchReviewerOnCurrentProfile();
+                    cdpBootstrap.openReviewer();
+                    cdpBootstrap.activateReviewer();
+                } else {
+                    if (!pool.makeCurrent(added.dirName())) {
+                        appendSystem("New Qwen account could not become the executor current account.");
+                        return;
+                    }
+                    appendSystem("New Qwen account is now the executor account: " + added.dirName());
+                    cdpBootstrap.relaunchExecutorOnCurrentProfile();
+                    cdpBootstrap.ensureExecutorTabFresh();
+                }
                 if (loop != null) { loop.resetMigrationStateForNewProfile(); }
                 recovered = true;
-                appendSystem("Executor relaunched on the new profile; migration state reset.");
+                appendSystem((reviewerPause ? "Reviewer" : "Executor")
+                        + " relaunched on the new profile; migration state reset.");
             } catch (Exception ex) {
                 appendSystem("Account recovery failed: " + ex.getMessage());
             } finally {
