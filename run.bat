@@ -1,7 +1,7 @@
 
 @echo off
 
-powershell -NoProfile -Command "$f='%~f0'; $c=[IO.File]::ReadAllText($f); $nl=[string][char]13+[string][char]10; $c2=$c.Replace($nl,[string][char]10).Replace([string][char]10,$nl); if ($c -ne $c2) { [IO.File]::WriteAllText($f,$c2,[Text.Encoding]::Default); Write-Host '[Deepthic] Fixed line endings for run.bat. Please run it again.'; Read-Host 'Press Enter to exit'; exit 1 }"
+powershell -NoProfile -Command "$f='%~f0'; $c=[IO.File]::ReadAllText($f); $nl=[string][char]13+[string][char]10; $c2=$c.Replace($nl,[string][char]10).Replace([string][char]10,$nl); if ($c -ne $c2) { [IO.File]::WriteAllText($f,$c2,[Text.Encoding]::Default); Write-Host '[Qwen MAF] Fixed line endings for run.bat. Please run it again.'; Read-Host 'Press Enter to exit'; exit 1 }"
 
 if errorlevel 1 exit /b 0
 
@@ -41,7 +41,7 @@ if not defined BUILD_DIR (
 
 if not defined BUILD_DIR (
 
-    echo [Deepthic] pom.xml not found near run.bat.
+    echo [Qwen MAF] pom.xml not found near run.bat.
 
     pause
 
@@ -111,7 +111,7 @@ where java >nul 2>nul
 
 if errorlevel 1 (
 
-    echo [Deepthic] java not found in PATH.
+    echo [Qwen MAF] java not found in PATH.
 
     pause
 
@@ -123,7 +123,7 @@ where mvn >nul 2>nul
 
 if errorlevel 1 (
 
-    echo [Deepthic] Maven not found in PATH.
+    echo [Qwen MAF] Maven not found in PATH.
 
     pause
 
@@ -137,7 +137,7 @@ goto :prereq_ok
 
 :prereq_failed
 
-echo [Deepthic] Prerequisites are not satisfied.
+echo [Qwen MAF] Prerequisites are not satisfied.
 
 pause
 
@@ -177,7 +177,7 @@ for %%F in (MINIMAL_FORMAT.md EXECUTOR.md JUDGE.md CODE_REVIEWER.md) do (
 
 if "%RULES_MISSING%"=="1" (
 
-    echo [Deepthic] Required rule files missing; forcing update.
+    echo [Qwen MAF] Required rule files missing; forcing update.
 
     set "FORCE_UPDATE=1"
 
@@ -201,7 +201,7 @@ where curl.exe >nul 2>nul
 
 if errorlevel 1 (
 
-    echo [Deepthic] curl.exe not found; skipping auto-update.
+    echo [Qwen MAF] curl.exe not found; skipping auto-update.
 
     goto :updates_done
 
@@ -209,7 +209,7 @@ if errorlevel 1 (
 
 
 
-echo [Deepthic] Checking for updates from GitHub...
+echo [Qwen MAF] Checking for updates from GitHub...
 
 set "REMOTE_POM=%TEMP%\freemaf-remote-pom.xml"
 
@@ -245,7 +245,7 @@ if not defined LOCAL_VER goto :zip_update_skip
 
 if not defined REMOTE_VER (
 
-    echo [Deepthic] Failed to parse remote version. Remote POM contents:
+    echo [Qwen MAF] Failed to parse remote version. Remote POM contents:
 
     type "%REMOTE_POM%"
 
@@ -255,9 +255,9 @@ if not defined REMOTE_VER (
 
 
 
-echo [Deepthic] Local version:  %LOCAL_VER%
+echo [Qwen MAF] Local version:  %LOCAL_VER%
 
-echo [Deepthic] Remote version: %REMOTE_VER%
+echo [Qwen MAF] Remote version: %REMOTE_VER%
 
 
 
@@ -265,19 +265,19 @@ if "%LOCAL_VER%"=="%REMOTE_VER%" (
 
     if not defined FORCE_UPDATE (
 
-        echo [Deepthic] Already up to date.
+        echo [Qwen MAF] Already up to date.
 
         goto :updates_done
 
     )
 
-    echo [Deepthic] Forcing update to restore missing rules.
+    echo [Qwen MAF] Forcing update to restore missing rules.
 
 )
 
 
 
-echo [Deepthic] Update available; downloading ZIP...
+echo [Qwen MAF] Update available; downloading ZIP...
 
 set "ZIP=%TEMP%\freemaf-update.zip"
 
@@ -295,13 +295,13 @@ if not exist "%ZIP%" goto :zip_update_skip
 
 
 
-echo [Deepthic] Extracting...
+echo [Qwen MAF] Extracting...
 
 powershell.exe -NoProfile -Command "try { Expand-Archive -LiteralPath '%ZIP%' -DestinationPath '%EXTRACT_DIR%' -Force } catch { exit 1 }"
 
 if errorlevel 1 (
 
-    echo [Deepthic] Extraction failed; continuing with local code.
+    echo [Qwen MAF] Extraction failed; continuing with local code.
 
     del "%ZIP%" >nul 2>nul
 
@@ -315,7 +315,7 @@ set "SRC=%EXTRACT_DIR%\deepthic-main"
 
 if not exist "%SRC%\" (
 
-    echo [Deepthic] Unexpected ZIP layout; continuing with local code.
+    echo [Qwen MAF] Unexpected ZIP layout; continuing with local code.
 
     rmdir /S /Q "%EXTRACT_DIR%" >nul 2>nul
 
@@ -327,7 +327,7 @@ if not exist "%SRC%\" (
 
 
 
-echo [Deepthic] Applying update (preserving config.properties, project/, cache/, history/, util/, build/)...
+echo [Qwen MAF] Applying update (preserving config.properties, project/, cache/, history/, util/, build/)...
 
 if exist "%BUILD_DIR%\src" rmdir /S /Q "%BUILD_DIR%\src"
 
@@ -365,7 +365,7 @@ del "%ZIP%" >nul 2>nul
 
 set "UPDATED=1"
 
-echo [Deepthic] Update applied; rebuild required.
+echo [Qwen MAF] Update applied; rebuild required.
 
 goto :updates_done
 
@@ -373,7 +373,7 @@ goto :updates_done
 
 :zip_update_skip
 
-echo [Deepthic] Update check skipped (offline or bad response); using local code.
+echo [Qwen MAF] Update check skipped (offline or bad response); using local code.
 
 goto :updates_done
 
@@ -387,7 +387,7 @@ if errorlevel 1 goto :updates_done
 
 
 
-echo [Deepthic] Checking for updates from remote (git)...
+echo [Qwen MAF] Checking for updates from remote (git)...
 
 pushd "%BUILD_DIR%"
 
@@ -395,7 +395,7 @@ for /f "delims=" %%B in ('git rev-parse --abbrev-ref HEAD 2^>nul') do set "BRANC
 
 if not "%BRANCH%"=="main" (
 
-    echo [Deepthic] Not on branch 'main' ^(%BRANCH%^); skipping update.
+    echo [Qwen MAF] Not on branch 'main' ^(%BRANCH%^); skipping update.
 
     popd
 
@@ -407,7 +407,7 @@ git fetch --quiet origin
 
 if errorlevel 1 (
 
-    echo [Deepthic] git fetch failed; continuing with local code.
+    echo [Qwen MAF] git fetch failed; continuing with local code.
 
     popd
 
@@ -421,7 +421,7 @@ for /f "delims=" %%N in ('git rev-list --count HEAD..origin/main 2^>nul') do set
 
 if not defined BEHIND (
 
-    echo [Deepthic] Cannot determine remote main; skipping update.
+    echo [Qwen MAF] Cannot determine remote main; skipping update.
 
     popd
 
@@ -431,7 +431,7 @@ if not defined BEHIND (
 
 if "%BEHIND%"=="0" (
 
-    echo [Deepthic] Already up to date.
+    echo [Qwen MAF] Already up to date.
 
     popd
 
@@ -439,13 +439,13 @@ if "%BEHIND%"=="0" (
 
 )
 
-echo [Deepthic] %BEHIND% new commit^(s^) in origin/main; pulling...
+echo [Qwen MAF] %BEHIND% new commit^(s^) in origin/main; pulling...
 
 git pull --ff-only origin main
 
 if errorlevel 1 (
 
-    echo [Deepthic] git pull failed; continuing with local code.
+    echo [Qwen MAF] git pull failed; continuing with local code.
 
     popd
 
@@ -455,7 +455,7 @@ if errorlevel 1 (
 
 set "UPDATED=1"
 
-echo [Deepthic] Update applied; rebuild required.
+echo [Qwen MAF] Update applied; rebuild required.
 
 popd
 
@@ -477,7 +477,7 @@ powershell.exe -NoProfile -Command "try { Add-Type -AssemblyName System.IO.Compr
 
 if not errorlevel 1 goto :run
 
-echo [Deepthic] Existing JAR is stale or invalid; rebuilding...
+echo [Qwen MAF] Existing JAR is stale or invalid; rebuilding...
 
 goto :do_build
 
@@ -485,7 +485,7 @@ goto :do_build
 
 :do_build
 
-echo [Deepthic] Building framework, this may take a few minutes...
+echo [Qwen MAF] Building framework, this may take a few minutes...
 
 pushd "%BUILD_DIR%"
 
@@ -501,7 +501,7 @@ goto :build_done
 
 :do_build_clean
 
-echo [Deepthic] Rebuilding after update...
+echo [Qwen MAF] Rebuilding after update...
 
 pushd "%BUILD_DIR%"
 
@@ -517,7 +517,7 @@ popd
 
 if not "%MVN_RC%"=="0" (
 
-    echo [Deepthic] Build failed with exit code %MVN_RC%.
+    echo [Qwen MAF] Build failed with exit code %MVN_RC%.
 
     pause
 
@@ -527,7 +527,7 @@ if not "%MVN_RC%"=="0" (
 
 if not exist "%JAR%" (
 
-    echo [Deepthic] Build finished but %JAR% is missing.
+    echo [Qwen MAF] Build finished but %JAR% is missing.
 
     pause
 
@@ -547,19 +547,19 @@ rem Start window hunter (closes only framework-created Chrome windows)
 
 if exist "%AGENT_DIR%\util\window_hunter.ps1" (
 
-    echo [Deepthic] Starting window hunter...
+    echo [Qwen MAF] Starting window hunter...
 
     start "WindowHunter" /B powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%AGENT_DIR%\util\window_hunter.ps1"
 
 ) else (
 
-    echo [Deepthic] window_hunter.ps1 not found; skipping.
+    echo [Qwen MAF] window_hunter.ps1 not found; skipping.
 
 )
 
 
 
-echo [Deepthic] Starting...
+echo [Qwen MAF] Starting...
 
 pushd "%PROJECT_ROOT%"
 java -jar "%JAR%"
@@ -577,7 +577,7 @@ taskkill /F /T /FI "WINDOWTITLE eq WindowHunter" >nul 2>nul
 
 if not "%JAVA_RC%"=="0" (
 
-    echo [Deepthic] Application exited with code %JAVA_RC%.
+    echo [Qwen MAF] Application exited with code %JAVA_RC%.
 
     pause
 

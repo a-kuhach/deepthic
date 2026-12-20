@@ -1,151 +1,88 @@
-# Deepthic
+# Qwen MAF
 
-**Version: beta v0.3.173**
+**Version: beta v0.4.0**
 
-A Windows bridge that drives a Chrome tab on the DeepSeek Web chat and uses it as a remote LLM agent for your project.
+A Windows bridge that drives Chrome tabs on the Qwen Chat web app (https://chat.qwen.ai/) and uses them as a remote LLM agent for your project.
 
-The active transport is CDP (Chrome DevTools Protocol) over WebSocket + HTTP against a framework-launched Chrome window with a persistent profile. The legacy WinAPI path (SendInput, pixel markers, calibration, CF_HDROP clipboard) remains in the codebase but is marked `@Deprecated` and is not used when `cdp.enabled=true`, which is the default since v0.3.0.
-
-No Selenium, no Playwright, no browser extensions, no official DeepSeek API, and no JavaScript injection: only the in-house CDP client built on `java.net.http`.
+The active transport is the in-house CDP (Chrome DevTools Protocol) client built on java.net.http (WebSocket + HTTP), driving the page through CDP domains including Runtime.evaluate. No Selenium, no Playwright, no browser extensions, no official Qwen API. The transport is CDP-only: no legacy fallback path remains.
 
 ## What it does
 
-- Launches (or reuses) a dedicated Chrome window on https://chat.deepseek.com/ with the persistent profile `agent/cache/cdp-profile`.
-- Sends a prompt into the DeepSeek chat input via `Runtime.evaluate` + `execCommand('insertText')` + synthetic Enter.
-- Attaches files via `DOM.setFileInputFiles` (with `Page.fileChooserOpened` as fallback).
-- Reads the agent response through `innerText` from the assistant message node.
-- Executes the response as a PowerShell script and renders every `USER_MSG:` marker line as a chat message (see "Agent protocol" below).
-- Feeds stdout/stderr/exit code back to the agent as the next prompt.
-- Repeats until the agent emits `AGENT_DONE` / `AGENT_STOP` or the user presses Stop / `Shift+F12`.
+- Launches two framework-managed Chrome instances: the executor on port 9301 and a lazily started reviewer on port 9302. Each instance runs its own persistent profile from the pool at agent/cache/qwen-profiles/ (runtime data in the target project). Do not close these windows while the pipeline is running.
+- Sends prompts into the Qwen composer (textarea.message-input-textarea) and presses the send button (button.send-button).
+- Tracks generation through the stop button signal (button.stop-button).
+- Extracts code from answers via the per-block Copy control plus the OS clipboard sentinel protocol; polluted and virtualized DOM text is never used as a source.
+- Attaches files by replaying a real drag and drop onto the composer (CDP Input.dispatchDragEvent); the chat file picker is not used.
+- Handles dual-variant answers: stops the race once the first variant finishes, selects the first-finished variant, waits for collapse, then extracts.
+- Short-circuits the response wait on the quota banner; the upgrade button is never clicked.
+- Executes the agent answer as a PowerShell script from the project root and renders every USER_MSG marker line as a chat message. The loop repeats until the agent emits AGENT_DONE or AGENT_STOP, or the user presses Stop (Shift+F12).
 
-## Chrome window lifecycle
+## Accounts and cooldown
 
-Deepthic launches **one dedicated Chrome window** (visible) with a persistent
-profile in `agent/cache/cdp-profile`. This window drives the pipeline and must
-remain open during the session.
+- The framework manages a pool of Chrome profiles keyed by account nickname (div.user-menu-btn-text). Profile folders (profile-NN) are created by the framework; the user never creates them manually.
+- Add-account flow: a temporary Chrome instance on port 9303 opens Qwen Chat with a fresh empty profile and waits up to 5 minutes for manual login. Login success is detected by the presence of div.user-content. A newly added account is inserted as the next pool entry and stays there.
+- Rotation is sequential. Each account has a budget of 15 + 15 = 30 generations: 15 generations on Qwen4-Max, then the model is switched to Qwen3.8-Max before generation 16 (exactly two model selections per session), then 15 more.
+- Warnings are prepended before generations 28, 29 and 30. From the first warning send, regeneration is forbidden.
+- When an account reaches generation 30 the framework stores a closure timestamp. The cooldown is exactly 24 hours from that stored timestamp. During the pause the status area shows a countdown, and the add-account button is available only during the pause.
 
-**Do not close this window while the pipeline is running.** If you close it,
-the session fails and you will need to press Play to restart (login is
-preserved in the profile, so restart is quick).
+## Budgets
 
-- The framework **never** touches Chrome windows opened by you (different
-  `--user-data-dir`). Your personal browsing is unaffected.
-- Orphan framework windows from a previous crashed session are cleaned up
-  automatically on next launch (matched by profile path AND debug port).
-- Do not use the framework-managed Chrome window for manual browsing.
+All prompt budgets derive from a single source (AgentConstants):
+
+| Parameter | Value |
+|---|---|
+| Qwen request cap | 131072 chars |
+| SAFE_CAP = MAX_TOTAL (send cap) | 120000 chars |
+| context.pack.max.chars | 60000 chars |
+| ps.output.limit_chars (stdout into the next prompt) | 50000 chars |
+| WIP compaction threshold | 50000 chars |
+| Generation timeout | 600000 ms base, plus one streaming-aware extension while generation is in flight (effective ceiling 1200000 ms) |
+
+Over-cap prompts are never silently truncated: the framework composes within budget using explicit truncation markers, or rejects the send with a warning.
 
 ## Requirements
 
-- Windows 10 or 11 (any display scale; the CDP path is not scale-sensitive).
-- JDK 21 or newer (`java` in PATH).
-- Maven 3.8 or newer (`mvn` in PATH) for the initial build.
-- Google Chrome installed. The framework launches its own Chrome instance with `--remote-debugging-port=9222` and its own `--user-data-dir`; your default Chrome profile is not touched. The framework window is **visible** - see "Chrome window lifecycle" below. Closing it while the pipeline runs aborts the current turn; STOP preserves it (Reconnect or Session Migration will explicitly restart it).
-- Internet connection to reach https://chat.deepseek.com/.
-- A DeepSeek account, logged in once into the persistent profile `agent/cache/cdp-profile`. If the login session drops, the framework relaunches the visible Chrome window so you can sign in; the pipeline continues in the same window once the session becomes active.
+- Windows 10 or 11.
+- JDK 21 or newer (java on PATH).
+- Maven 3.8 or newer (mvn on PATH) for the initial build.
+- Google Chrome installed. The framework launches and manages its own Chrome instances; your default Chrome profile is not touched.
+- Internet access to https://chat.qwen.ai/.
+- One or more Qwen accounts, each logged in once through the built-in add-account flow.
 
 ## Install
 
-1. Download the framework zip from the GitHub releases page.
-2. Extract the contents into an `agent/` folder in the root of your project:
-
-        <your-project>/agent/
-
-3. From your project root, run:
-
-        agent\run.bat
-
-   On the first run the script compiles the framework with Maven and starts the GUI. Subsequent runs reuse the compiled jar and start immediately.
-4. On the very first CDP run the framework launches a dedicated Chrome window (headful by default, visible) with the persistent profile `agent/cache/cdp-profile` and navigates to DeepSeek. If the session is not logged in yet, the same visible window is used for the login; once the session becomes active the pipeline continues in the same window. `--headless=new` is only used by the automated test suite (`-Dheadless=true`).
-5. Click Start in the GUI and enter a task.
+1. Download the framework zip from the releases page of the repository: https://github.com/a-kuhach/deepthic/releases
+2. Extract the contents into an agent/ folder in the root of your project, so the layout is <your-project>/agent/.
+3. From your project root run: agent\run.bat
+4. On the first run the script checks prerequisites (JDK, Maven), compiles the framework with Maven and starts the GUI. Subsequent runs reuse the build.
+5. Click Start in the GUI and enter a task. Add your Qwen accounts through the add-account flow when the pool is empty or during a cooldown pause.
 
 ## Configuration
 
-All runtime configuration lives in `agent/config.properties`. The relevant keys:
+Runtime configuration lives in agent/config.properties (25 keys). Notable behavior:
 
-- `cdp.enabled` (default `true` since v0.3.0) - selects the CDP transport. Set to `false` to fall back to the deprecated WinAPI path.
-- The Chrome profile is fixed at `agent/cache/cdp-profile`; the debug port is fixed at `9222`.
-- `session.*`, `timeout.*`, `watchdog.*` keys apply to both transports.
-
-On upgrade from an older version, schema migration v7 promotes an existing `cdp.enabled=false` to `true` once. After that, `cdp.enabled` is preserved as-is; to keep the legacy path, set it back to `false` after the first launch of v0.3.0.
-
-## Browser control (CDP)
-
-The framework controls Chrome exclusively through the Chrome DevTools Protocol:
-
-- `ChromeProcessLauncher` starts its own Chrome in **headful mode by default** (visible window) with `--remote-debugging-port=9222`, `--remote-allow-origins=*`, `--user-data-dir=agent/cache/cdp-profile`, `--no-startup-window`, and anti-throttling flags. Focus is preserved via `ChromeProcessLauncher.getForegroundWindow()` / `restoreForegroundWindow()` wrappers around `Target.createTarget`; `Target.activateTarget` is intentionally not called (it steals OS focus). STOP preserves the executor tab and the Chrome process (`CdpBootstrap.pauseForStop()`); only Reconnect and Session Migration trigger explicit kill+fresh. `--headless=new` is used only when the `-Dheadless=true` system property is set (tests).
-- `CdpHttpClient` wraps HTTP endpoints under `/json/*`.
-- `CdpWebSocket` implements id-correlated request/response over `java.net.http.WebSocket`.
-- `CdpSession` manages tabs: create, attach (`Target.attachToTarget`), activate (`Target.activateTarget`), close.
-- `CdpDeepSeek` implements the DeepSeek-specific operations: `sendMessage`, `readLastResponse`, `waitForResponse`, `checkLoggedIn`, `attachFile`.
-
-The WinAPI path (SendInput, pixel markers, calibration, clipboard-based attach) is marked `@Deprecated` and is inactive when `cdp.enabled=true`. It is retained in the codebase as a legacy fallback.
-
+- The three coupled budget keys (context.pack.max.chars, ps.output.limit_chars, timeout.generation_ms) are normalized to 60000 / 50000 / 600000 on every load; custom values for these three keys are overwritten.
+- speed.mode is frozen at INSTANT.
+- There is no transport feature-flag key: the transport is CDP-only.
 
 ## Agent protocol
 
-
-
-The agent replies in exactly one format — a single fenced PowerShell code block executed as `script.ps1` from the project root. All user-facing text is delivered via a `Write-Output "USER_MSG: <text>"` marker line inside the block (single line, no embedded newlines).
-
-
-
-Inside the script output the agent can emit the markers `USER_MSG` (user-facing text), `AGENT_PAUSE` (blocking question, always paired with a preceding `USER_MSG`), `AGENT_STOP`, `AGENT_DONE`, `AGENT_SESSION_MIGRATE_START`, `AGENT_SESSION_MIGRATE_CONFIRM`.
-
-
-
-**Legacy `USER_CHAT: <text>` responses are forbidden.** The parser rejects any bare-text response outside a fenced block and triggers a regenerate loop. The syntax survives only for backward compatibility with pre-0.2.19 agents; new agents must not emit it.
-
-
-
-In CDP mode the assistant response is read directly from the DOM (`innerText` of the assistant message node), not from the system clipboard. `USER_MSG:` lines are rendered by the framework as chat messages; diagnostic `Write-Output` lines (without the marker prefix) go to the PS Console only.
-
-
-## Attach Files
-
-Use the **Attach Files** button next to the input field, or drag-and-drop files directly onto the Chat pane. Limits:
-
-- up to 20 files per message,
-- each file up to 50 MB.
-
-In CDP mode the files are uploaded via `DOM.setFileInputFiles` (with `Page.fileChooserOpened` as fallback), and the framework waits for the attachment to appear in the DOM before sending the prompt. The legacy WinAPI path used `CF_HDROP` + Ctrl+V and is only reachable when `cdp.enabled=false`.
-
-## CDP vs legacy (cdp.enabled)
-
-| Aspect             | CDP path (`cdp.enabled=true`, default) | Legacy WinAPI path (`cdp.enabled=false`) |
-|--------------------|----------------------------------------|------------------------------------------|
-| Transport          | CDP over `java.net.http.WebSocket`     | SendInput + clipboard + pixel reads      |
-| Chrome launch      | Own ProcessBuilder, headful (visible)  | Finds/focuses a manual Chrome window     |
-| Response reading   | `innerText` from DOM                   | Copy button + clipboard sentinel         |
-| Attach files       | `DOM.setFileInputFiles`                | `CF_HDROP` + Ctrl+V                      |
-| Marker calibration | Not required (hardcoded selectors)     | Required (pixel anchors + calibration)   |
-| Display scale      | Any                                    | Only 100% supported                      |
-| Deprecation status | Active default                         | `@Deprecated`, kept as fallback          |
-
-Deprecated components (still compile, not used when `cdp.enabled=true`): `InputSimulator`, `AutoCalibrator`, `MarkerSpec`, `CalibrationResult`, `CalibrateAndVerifyProbe`, `PixelColorService`, `ClipboardService`, `WinApiChatScroller`, `ChatScroller`, `WindowSizer`, `CompatibilityChecker`, `SizingProbe`, `ProbeResult`, `SizeApplier`, `WindowSizeResult`, `CalibrationPanel`, `CalibrationOrchestrator`.
+The agent replies in exactly one fenced PowerShell block, executed as a script from the project root. All user-facing text travels via single-line USER_MSG marker outputs inside the block. Recognized markers: USER_MSG, AGENT_PAUSE, AGENT_STOP, AGENT_DONE, AGENT_SESSION_MIGRATE_START and AGENT_SESSION_MIGRATE_CONFIRM; the migration markers travel inside the same fenced block. The agent updates its WIP.md on every send. A FORMAT_REMINDER footnote accompanies every prompt, and the full rulebook is delivered only in the first message of a chat.
 
 ## Files created at runtime
 
-- `agent/config.properties` - CDP flag, session state, timeouts, watchdog thresholds.
-- `agent/cache/cdp-profile/` - persistent Chrome profile holding the DeepSeek login session.
-- `agent/cache/_/` - backups created by the framework and by PS-script mutations.
-- `agent/app.log` - application log.
-- `agent/history/` - prompts, responses, scripts and execution logs.
-- `agent/project/WIP.md`, `PLAN.md`, `PROJECT_STATE.md` - agent-maintained project state files.
-- `script.ps1` - last PowerShell script received from the agent (deleted immediately after execution).
+- agent/config.properties - session state, timeouts, watchdog thresholds, budget keys.
+- agent/cache/qwen-profiles/ - the profile pool: pool.json plus one profile-NN folder per account.
+- agent/cache/_/ - backups created by the framework and by PS-script mutations.
+- agent/app.log - application log.
+- agent/history/ - prompts, responses, scripts and execution logs.
+- agent/project/WIP.md, PLAN.md, PROJECT_STATE.md - agent-maintained project state files (in the target project).
+- script.ps1 - the last PowerShell script received from the agent (deleted immediately after execution).
 
 ## UI overview
 
-The application window is split into two panes (Chat left, PS Console right). The bottom bar is organized as four stacked rows; each row stretches with the window height:
-
-1. Status row - a rectangular status panel (indicator + state label) at the left, followed by a row of seven buttons: `a-`, `A+`, `Speed Mode: <current>`, Play/Stop (glyph with `Shift+F12` underneath), `Restart Plan`, `Calibrate`, `Clear Chat`. All seven buttons share the same height; thin dark dividers separate adjacent buttons.
-2. Attach row - attachment chips on the left (name + x remove button) and the always-visible `Attach Files` button on the right, stretched to the row height.
-3. Input row - the chat input `JTextArea` inside a vertical scroll pane. This row absorbs the extra vertical space on window resize. Files can be drag-and-dropped directly onto the input area.
-4. SEND row - a full-width `SEND` button with the `Enter` hint on the right.
-
-### Speed Mode button
-
-The speed control is a single toggle button labelled `Speed Mode: <current>`. Each click advances the mode in the order Instant -> Fast -> Normal -> Slow -> Very Slow -> Instant. The selection is persisted in `agent/config.properties` under the `speed.mode` key and is restored on the next launch.
+The window is split into two panes: Chat on the left, PS Console on the right. The bottom bar is organized as four stacked rows: status and controls, attachments, input, and the SEND row. The speed button is hidden. During a cooldown pause the status area shows the countdown and the add-account button.
 
 ## License
 
-MIT. See `LICENSE`.
+MIT. See LICENSE.
