@@ -1259,7 +1259,13 @@ int afterInsertLen = afterInsertText.length();
             // Interim signal snapshot for stabilization; also the service-stall detector (2.3R12).
             String cur = readLastResponseSignal();
             boolean complete = isResponseComplete(cur) || lastSlotHasCodeBlock();
-            if (cur == null || cur.isEmpty() || complete) {
+            // DECISION D70 [j13:S6-6.3.2-DEVIATION] - an EMPTY assistant slot no longer resets the
+            //   stall timer. A Qwen server failure renders its error outside the assistant slot, so
+            //   the slot stays empty and the old reset left the detector unarmable forever; the C run
+            //   logged stop=0 lastLen=0 with zero service-stall lines. In-flight (stop button) and
+            //   code-block completeness remain the only non-stall states. Supersedes the S6
+            //   no-Java-edit wording (user approval 2026-12-20).
+            if (complete) {
                 stallSinceMs = 0L;
             } else if (stallSinceMs == 0L) {
                 stallSinceMs = System.currentTimeMillis();

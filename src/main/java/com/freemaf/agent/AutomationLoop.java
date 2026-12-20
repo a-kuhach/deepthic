@@ -219,6 +219,36 @@ public final class AutomationLoop implements Runnable {
         synchronized (pauseMonitor) { pauseMonitor.notifyAll(); }
         AppLogger.info("AutomationLoop: migration state reset for the new profile; requeued="
                 + (unserved != null));
+        // DECISION D67 [j13:S6-6.3.2-DEVIATION] - after a rotation pause the CONFIRM prompt was already
+        //   served, so lastUnservedPrompt is null: the loop woke into WORKING with an empty queue and
+        //   blocked in take() forever, and the user message routed PENDING was never drained.
+        //   Always leave a work item. Supersedes the S6 no-Java-edit wording (user approval 2026-12-20).
+        if (unserved == null) {
+            queueMigrationContinuation(null);
+        }
+    }
+
+    /**
+     * Shared migration continuation prompt: WIP/MEMORY context under the derived budget. Used by both
+     * performSessionMigration and the new-profile recovery so the loop never wakes with an empty queue.
+     */
+    private void queueMigrationContinuation(String commitLog) {
+        StringBuilder initC = new StringBuilder();
+        if (commitLog != null && !commitLog.isBlank()) {
+            initC.append("Result of the closing commit:").append(System.lineSeparator());
+            initC.append(commitLog).append(System.lineSeparator()).append(System.lineSeparator());
+        }
+        initC.append("Continue the work from WIP.md and MEMORY.md. The context package follows below.")
+                .append(System.lineSeparator()).append(System.lineSeparator());
+        int initFixedLen = initC.length()
+                + SystemInstructionProvider.getMinimalFormatRules().length()
+                + SystemInstructionProvider.getExecutorRules().length()
+                + formatFootnote(new ContextPackager().wipCharCount()).length()
+                + promptHeadersLen() + 200;
+        int initBudget = contextBudgetFor(initFixedLen, config.getContextPackMaxChars());
+        initC.append(new ContextPackager().buildContext(initBudget));
+        promptQueue.add(Prompt.user(initC.toString(), List.of()));
+        AppLogger.info("AutomationLoop: migration continuation prompt queued");
     }
 
     /**
@@ -290,21 +320,7 @@ public final class AutomationLoop implements Runnable {
                 statusMarker.setState(StatusMarker.State.PAUSED);
                 return;
             }
-            StringBuilder initC = new StringBuilder();
-            if (commitLog != null && !commitLog.isBlank()) {
-                initC.append("Result of the closing commit:").append(System.lineSeparator());
-                initC.append(commitLog).append(System.lineSeparator()).append(System.lineSeparator());
-            }
-            initC.append("Continue the work from WIP.md and MEMORY.md. The context package follows below.")
-                    .append(System.lineSeparator()).append(System.lineSeparator());
-            int initFixedLen = initC.length()
-                    + SystemInstructionProvider.getMinimalFormatRules().length()
-                    + SystemInstructionProvider.getExecutorRules().length()
-                    + formatFootnote(new ContextPackager().wipCharCount()).length()
-                    + promptHeadersLen() + 200;
-            int initBudget = contextBudgetFor(initFixedLen, config.getContextPackMaxChars());
-            initC.append(new ContextPackager().buildContext(initBudget));
-            promptQueue.add(Prompt.user(initC.toString(), List.of()));
+            queueMigrationContinuation(commitLog);
             awaitingMigrationConfirm = false;
             migratingRole = null;
             lastWarnedGeneration = 0;
@@ -612,6 +628,18 @@ public final class AutomationLoop implements Runnable {
         performSessionMigration(null);
     }
 
+    // DECISION D68 [j13:S6-6.3.2-DEVIATION] - the 30-generation hard deadline had no pre-send gate:
+    //   force-close was reachable only from the CONFIRM nag, the migration-zone rejection and the
+    //   CONFIRM branch, so normal answers kept sending past 30 (measured generations 31 and 32).
+    //   Supersedes the S6 no-Java-edit wording (user approval 2026-12-20).
+    /** Returns true when the budget is exhausted and the caller must skip this send. */
+    boolean forceCloseIfBudgetExhausted() {
+        if (!GenerationBudget.forceCloseRequired(nextGenerationNumber() - 1)) return false;
+        AppLogger.warn("AutomationLoop: generation budget exhausted before send; force-closing");
+        forceCloseActiveSession("generation budget exhausted before send");
+        return true;
+    }
+
     boolean isWarningPrependPending() { return warningPrependPending; }
 
 
@@ -761,6 +789,10 @@ public final class AutomationLoop implements Runnable {
             }
 
 
+
+            if (forceCloseIfBudgetExhausted()) {
+                continue;
+            }
 
             try {
 

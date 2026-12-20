@@ -811,5 +811,49 @@ class AutomationLoopSessionMigrationTest {
         assertEquals(0L, loop.cooldownRemainingMs());
         assertTrue(loop.isAwaitingNewProfile());
     }
+
+    @Test
+    void resetMigrationStateQueuesContinuationWhenNothingUnserved() throws Exception {
+        Config cfg = org.mockito.Mockito.spy(newConfig());
+        StatusMarker marker = mock(StatusMarker.class);
+        PromptQueue queue = mock(PromptQueue.class);
+        AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class), marker, queue,
+                mock(QwenSession.class), mock(PowerShellExecutor.class), cfg, mock(com.freemaf.agent.cdp.CdpBootstrap.class));
+        Field pauseFlag = AutomationLoop.class.getDeclaredField("paused");
+        pauseFlag.setAccessible(true);
+        pauseFlag.setBoolean(loop, true);
+        Field last = AutomationLoop.class.getDeclaredField("lastUnservedPrompt");
+        last.setAccessible(true);
+        last.set(loop, null);
+        loop.resetMigrationStateForNewProfile();
+        assertFalse(pauseFlag.getBoolean(loop), "the loop must leave PAUSED");
+        verify(marker, times(1)).setState(StatusMarker.State.WORKING);
+        verify(queue, times(1)).add(any(Prompt.class));
+    }
+
+    @Test
+    void preSendGateForceClosesAtBudgetThirty() throws Exception {
+        Config cfg = org.mockito.Mockito.spy(newConfig());
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.generations(org.mockito.ArgumentMatchers.anyBoolean())).thenReturn(30);
+        AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                mock(StatusMarker.class), mock(PromptQueue.class), mock(QwenSession.class),
+                mock(PowerShellExecutor.class), cfg, boot);
+        assertTrue(loop.forceCloseIfBudgetExhausted(), "generation 31 must be blocked before send");
+        Field pauseFlag = AutomationLoop.class.getDeclaredField("paused");
+        pauseFlag.setAccessible(true);
+        assertTrue(pauseFlag.getBoolean(loop), "rotation without a second account must pause");
+    }
+
+    @Test
+    void preSendGateAllowsSendBelowBudget() throws Exception {
+        Config cfg = org.mockito.Mockito.spy(newConfig());
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.generations(org.mockito.ArgumentMatchers.anyBoolean())).thenReturn(29);
+        AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                mock(StatusMarker.class), mock(PromptQueue.class), mock(QwenSession.class),
+                mock(PowerShellExecutor.class), cfg, boot);
+        assertFalse(loop.forceCloseIfBudgetExhausted(), "generation 30 is still allowed");
+    }
 }
 

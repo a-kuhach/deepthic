@@ -65,6 +65,7 @@ public final class CdpBootstrap {
         CdpQwen reviewer;
         CdpTabInfo executorTabInfo;
         CdpTabInfo reviewerTabInfo;
+        CdpTabInfo loginProbeTab;
         LoginFallbackHandler loginHandler;
         FileChannel lockChannel;
         FileLock lock;
@@ -343,7 +344,10 @@ public final class CdpBootstrap {
             if (loggedIn) {
                 AppLogger.info("CdpBootstrap(headful): session valid");
                 emitStatus("Qwen session is active.");
-                try { probe.closeActiveTab(); } catch (Exception ignored) { }
+                // DECISION D69 [j13:S6-6.3.2-DEVIATION] - keep the fully validated probe tab for
+                //   openRole instead of closing it; the close-then-reopen pair was the measured tab
+                //   churn. Supersedes the S6 no-Java-edit wording (user approval 2026-12-20).
+                i.loginProbeTab = probe.activeTabInfo();
                 return;
             }
             AppLogger.info("CdpBootstrap(headful): not logged in; user must log in via visible window");
@@ -354,6 +358,9 @@ public final class CdpBootstrap {
                 if (probe.checkLoggedIn()) {
                     AppLogger.info("CdpBootstrap(headful): login detected, continuing");
                     emitStatus("Authorization successful.");
+                    // DECISION D69 [j13:S6-6.3.2-DEVIATION] - after a manual login open() never
+                    //   validated this page, so close the probe and let openRole open one fresh tab.
+                    try { probe.closeActiveTab(); } catch (Exception ignored) { }
                     return;
                 }
             }
@@ -604,9 +611,21 @@ public final class CdpBootstrap {
         }
     }
 
+    // DECISION D69 [j13:S6-6.3.2-DEVIATION] - the login probe already opened a fully validated
+    //   fresh-chat tab; closing it and opening another one was pointless churn measured in the C
+    //   run (ensureLoggedInHeadful open, then openRole open). Adopt it instead of recreating it.
+    //   Supersedes the S6 no-Java-edit wording (user approval 2026-12-20).
     private CdpQwen openRole(Instance i) throws Exception {
-        CdpQwen ds = new CdpQwen(i.session, i.loginHandler);
-        ds.open();
+        CdpTabInfo probeTab = i.loginProbeTab;
+        i.loginProbeTab = null;
+        CdpQwen ds;
+        if (probeTab != null && findTabById(i, probeTab.id()) != null) {
+            AppLogger.info("CdpBootstrap.openRole: adopting the login-probe tab " + probeTab.id());
+            ds = new CdpQwen(i.session, i.loginHandler, probeTab);
+        } else {
+            ds = new CdpQwen(i.session, i.loginHandler);
+            ds.open();
+        }
         ds.waitForInput(INPUT_WAIT_MS);
         ensureModelGate(ds, "openRole");
         reconcileInstanceIdentity(i, ds);

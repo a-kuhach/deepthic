@@ -747,4 +747,38 @@ class CdpQwenReadResponseTest {
         assertTrue(ex.getMessage().contains("did not stabilize"), "exhausted retries still end with the named timeout");
         assertEquals(6, regenClicks.get(), "stall regenerate retries are bounded by SERVICE_STALL_REGEN_TRIES");
     }
+
+    @Test
+    void serviceStallClicksRegenerateWhenAssistantSlotStaysEmpty() throws Exception {
+        TabSession tab = mock(TabSession.class);
+        final String answer = "Write-Output \"USER_MSG: recovered after an empty-slot service stall\"";
+        final java.util.concurrent.atomic.AtomicInteger regenClicks = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicBoolean recovered = new java.util.concurrent.atomic.AtomicBoolean(false);
+        when(tab.send(eq("Runtime.evaluate"), any())).thenAnswer(inv -> {
+            Map p = inv.getArgument(1);
+            String e = String.valueOf(p.get("expression"));
+            if (e.equals("String(1)")) return nestedValue("1");
+            if (e.contains("clicked-regenerate")) { regenClicks.incrementAndGet(); recovered.set(true); return nestedValue("clicked-regenerate"); }
+            if (e.contains("getBoundingClientRect")) return nestedValue("{\"x\":120.5,\"y\":80.5}");
+            if (e.contains("blocks")) return nestedValue("{\"blocks\":1,\"copies\":1}");
+            if (e.contains("[code-present]")) { if (recovered.get()) return nestedValue(answer); return nestedValue(""); }
+            if (e.contains("pre.qwen-markdown-code")) return nestedValue("0");
+            if (e.contains("button.stop-button")) return nestedValue("0");
+            if (e.contains("exceed-limit-error-card")) return nestedValue("0");
+            if (e.contains("qwen-chat-message-dual-message")) return nestedValue("0");
+            if (e.contains("div.chat-response-message-right")) return nestedValue("1");
+            return nestedValue("1");
+        });
+        CdpQwen ds = dsWithTab(tab);
+        ds.setStallRegenIntervalForTest(300L);
+        ClipboardService clip = mock(ClipboardService.class);
+        final String[] sentinel = new String[1];
+        doAnswer(inv -> { sentinel[0] = inv.getArgument(0); return null; }).when(clip).setText(anyString());
+        when(clip.getTextWithRetry()).thenAnswer(inv -> sentinel[0]);
+        when(clip.getText()).thenReturn(answer);
+        ds.setClipboardService(clip);
+        String result = ds.waitForResponse(30000L);
+        assertEquals(answer, result);
+        assertTrue(regenClicks.get() >= 1, "an empty assistant slot with no generation in flight must click regenerate");
+    }
 }
