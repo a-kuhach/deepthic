@@ -2431,10 +2431,15 @@ int afterInsertLen = afterInsertText.length();
                 + ", elapsed=" + elapsed + "ms (drag-drop)");
     }
 
-    /** Counts the attachment cards currently rendered in the composer. */
+    /** Counts the attachment cards (children of the card container) rendered in the composer. */
+    // DECISION D81 [j13:S6-6.3.2-R4-APPROVAL-D81] - the attachment selector names the CONTAINER of
+    //   all cards, so counting matched nodes always returned one and a second file timed out; the
+    //   baseline counter and the readiness waiter now count the children of that container.
+    //   Supersedes the S6 zero-Java-edit rule for deviation cycle 4 only (user approval).
     private int countAttachmentCards() {
-        String expr = "String(document.querySelectorAll(\""
-                + escapeJs(QwenSelectors.ATTACHMENT_NODE) + "\").length)";
+        String expr = "String((function(){var c=document.querySelector(\""
+                + escapeJs(QwenSelectors.ATTACHMENT_NODE)
+                + "\");return c?c.children.length:0;})())";
         String v = evaluate(expr);
         if (v == null) return 0;
         try { return Integer.parseInt(v.trim()); } catch (Exception ignored) { return 0; }
@@ -2483,9 +2488,9 @@ int afterInsertLen = afterInsertText.length();
         long startMs = System.currentTimeMillis();
         long deadline = startMs + timeoutMs;
         String[] parts = {
-            "String((function(){try{var cs=document.querySelectorAll(\"",
+            "String((function(){try{var ct=document.querySelector(\"",
             escapeJs(QwenSelectors.ATTACHMENT_NODE),
-            "\");var load=0;var txt=\"\";",
+            "\");var cs=ct?ct.children:[];var load=0;var txt=\"\";",
             "for(var i=0;i!==cs.length;i++){txt=txt+cs[i].innerText;",
             "load=load+cs[i].querySelectorAll(",
             "\"[class*=loading],[class*=progress],[class*=uploading]\").length;}",

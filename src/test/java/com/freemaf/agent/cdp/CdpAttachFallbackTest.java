@@ -37,6 +37,8 @@ class CdpAttachFallbackTest {
     private static final String POINT = "{\"x\":844.5,\"y\":426.5}";
     private static final String READY = "{\"cards\":1,\"loading\":0,\"text\":\"probe.txt\"}";
     private static final String BUSY = "{\"cards\":1,\"loading\":1,\"text\":\"probe.txt\"}";
+    private static final String READY_MULTI = "{\"cards\":2,\"loading\":0,\"text\":\"a.txtb.txt\"}";
+    private static final String BUSY_MULTI = "{\"cards\":2,\"loading\":1,\"text\":\"a.txtb.txt\"}";
 
     /** Reply carrying the value at both wrapper depths used by the evaluate seam. */
     private static ObjectNode valueResp(String val) {
@@ -223,5 +225,63 @@ class CdpAttachFallbackTest {
         } finally {
             Files.deleteIfExists(file);
         }
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void attachFileDetectsSecondCardInsideTheSameContainer() throws Exception {
+        AtomicInteger visCalls = new AtomicInteger();
+        TabSession tab = Mockito.mock(TabSession.class);
+        when(tab.send(eq("Input.dispatchDragEvent"), any())).thenReturn(okResp());
+        when(tab.send(eq("Runtime.evaluate"), any())).thenAnswer(inv -> {
+            String expr = exprOf((Map) inv.getArgument(1));
+            if (expr.contains("__reactProps$")) return valueResp(POINT);
+            if (expr.contains("children.length")) return valueResp("1");
+            if (expr.contains("cards")) {
+                int n = visCalls.incrementAndGet();
+                if (n == 1) return valueResp(BUSY_MULTI);
+                return valueResp(READY_MULTI);
+            }
+            return valueResp("0");
+        });
+        CdpQwen qwen = facade(tab);
+        Path file = Files.createTempFile("s6d81-multi", ".txt");
+        Files.writeString(file, "m");
+        try {
+            qwen.attachFile(file);
+        } finally {
+            Files.deleteIfExists(file);
+        }
+        assertTrue(visCalls.get() >= 1, "second card must be observed: " + visCalls.get());
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void attachExpressionsCountContainerChildrenNotTheContainerItself() throws Exception {
+        AtomicInteger visCalls = new AtomicInteger();
+        TabSession tab = dragTab(visCalls);
+        CdpQwen qwen = facade(tab);
+        Path file = Files.createTempFile("s6d81-expr", ".txt");
+        Files.writeString(file, "c");
+        try {
+            qwen.attachFile(file);
+        } finally {
+            Files.deleteIfExists(file);
+        }
+        ArgumentCaptor<Map> cap = ArgumentCaptor.forClass(Map.class);
+        verify(tab, atLeastOnce()).send(eq("Runtime.evaluate"), cap.capture());
+        String countExpr = "";
+        String visExpr = "";
+        for (Object o : cap.getAllValues()) {
+            String e = exprOf((Map) o);
+            if (e.contains("children.length")) countExpr = e;
+            if (e.contains("cards")) visExpr = e;
+        }
+        assertTrue(countExpr.contains("document.querySelector("), "count must resolve the container once");
+        assertTrue(countExpr.contains("div.file-card-list"), "container selector missing");
+        assertTrue(countExpr.contains("children.length"), "count must count child cards");
+        assertFalse(countExpr.contains("querySelectorAll"), "counting containers always yields one");
+        assertTrue(visExpr.contains("ct.children"), "readiness must iterate child cards");
+        assertFalse(visExpr.contains("var cs=document.querySelectorAll"), "readiness must not collect containers");
     }
 }

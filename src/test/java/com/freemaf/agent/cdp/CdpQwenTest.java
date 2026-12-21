@@ -277,7 +277,9 @@ class CdpQwenTest {
 
             String count = qwen.evaluate(
 
-                    "String(document.querySelectorAll(\"" + QwenSelectors.ATTACHMENT_NODE + "\").length)");
+                    "String((function(){var c=document.querySelector(\"" + QwenSelectors.ATTACHMENT_NODE
+
+                            + "\");return c?c.children.length:0;})())");
 
             long n = 0L;
 
