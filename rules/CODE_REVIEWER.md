@@ -44,6 +44,45 @@ WIP COMPACTION: when agent/project/WIP.md (the A-runtime WIP in target project C
 
 ## Verdict markers (CRITICAL)
 
-- On a successful review send: Write-Output "USER_MSG: CODE_APPROVED: <justification>"
+The verdict MUST be written INSIDE the single fenced PowerShell block as a Write-Output line.
+A verdict outside the PS block is invisible to the framework and wastes your generation budget.
 
-- On a failure send: Write-Output "USER_MSG: CODE_REJECTED: <reason>"
+### CORRECT format
+
+Write your entire response as one fenced PowerShell block. The verdict line is inside that block:
+
+``powershell
+Write-Output "ROLE: CODE_REVIEWER"
+Write-Output "USER_MSG: reading code... checking correctness"
+# ... your review logic ...
+Write-Output "USER_MSG: CODE_APPROVED: all checks passed"
+```
+
+### WRONG format (DO NOT DO THIS)
+
+Do NOT write the verdict as plain text outside the PS block:
+
+``powershell
+Write-Output "ROLE: CODE_REVIEWER"
+Write-Output "USER_MSG: reading code... checking correctness"
+```
+
+USER_MSG: CODE_APPROVED: all checks passed
+
+This is WRONG because the framework only parses markers from script stdout, not from raw LLM text.
+The verdict above is invisible; the framework will ask you to continue reviewing, wasting generations.
+
+### Exact marker syntax
+
+- On a successful review: `Write-Output "USER_MSG: CODE_APPROVED: <justification>"`
+- On a failure: `Write-Output "USER_MSG: CODE_REJECTED: <reason>"`
+
+Both lines must be inside the fenced PS block. The justification/reason should be concise (one line).
+
+### Why this matters
+
+The framework executes your PS script and parses its stdout for markers. Plain text in your response
+(outside the fenced block) is not executed and not parsed. If you write CODE_APPROVED outside the block,
+the framework sees no verdict and will keep asking you to continue, burning your generation budget.
+
+Always verify: is my verdict line inside the ``powershell ... `` block? If not, move it inside.
