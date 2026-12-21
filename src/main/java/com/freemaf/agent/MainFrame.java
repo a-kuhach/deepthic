@@ -1240,10 +1240,40 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
                     return;
                 }
                 pool.load();
-                addedOk = true;
-                appendSystem("New Qwen account inserted as next: " + added.dirName());
                 AutomationLoop loop = currentLoop;
-                if (loop != null) { loop.resumeFromPause(); }
+                if (loop == null) {
+                    addedOk = true;
+                    appendSystem("New Qwen account inserted as next: " + added.dirName());
+                    return;
+                }
+                boolean reviewerPause = loop.isReviewerRotationPause();
+                // DECISION D78 [j13:S6-6.3.2-R3-APPROVAL] - the cooldown add-account path only inserted the
+                //   account as next and resumed the OLD exhausted instance, so a reviewer pause kept re-firing
+                //   the gate and the stale activePool overwrote the insertion (C-run 2026-12-21: profile-11 lost).
+                //   Install into the starving slot and relaunch like offerOneProfileRecovery; the relaunch reloads
+                //   activePool. Supersedes the S6 no-Java-edit wording (user approval 2026-12-21).
+                if (reviewerPause) {
+                    if (!pool.makeReviewerCurrent(added.dirName())) {
+                        appendSystem("New Qwen account could not become the reviewer account.");
+                        return;
+                    }
+                    appendSystem("New Qwen account is now the reviewer account: " + added.dirName());
+                    cdpBootstrap.relaunchReviewerOnCurrentProfile();
+                    cdpBootstrap.openReviewer();
+                    cdpBootstrap.activateReviewer();
+                } else {
+                    if (!pool.makeCurrent(added.dirName())) {
+                        appendSystem("New Qwen account could not become the executor current account.");
+                        return;
+                    }
+                    appendSystem("New Qwen account is now the executor account: " + added.dirName());
+                    cdpBootstrap.relaunchExecutorOnCurrentProfile();
+                    cdpBootstrap.ensureExecutorTabFresh();
+                }
+                loop.resetMigrationStateForNewProfile();
+                addedOk = true;
+                appendSystem((reviewerPause ? "Reviewer" : "Executor")
+                        + " relaunched on the new profile; migration state reset.");
             } catch (Exception ex) {
                 appendSystem("Add-account failed: " + ex.getMessage());
             } finally {

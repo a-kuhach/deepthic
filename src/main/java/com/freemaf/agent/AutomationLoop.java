@@ -367,8 +367,13 @@ public final class AutomationLoop implements Runnable {
 
     /** Generations consumed by the ACTIVE instance account plus one; 1 when the pool is absent. */
     int nextGenerationNumber() {
+        return nextGenerationNumber(activeReviewerRole != null);
+    }
+
+    /** Generations consumed by the named instance account plus one; 1 when the pool is absent. */
+    int nextGenerationNumber(boolean reviewer) {
         if (cdpBootstrap == null) return 1;
-        return cdpBootstrap.generations(activeReviewerRole != null) + 1;
+        return cdpBootstrap.generations(reviewer) + 1;
     }
 
     /**
@@ -653,9 +658,20 @@ public final class AutomationLoop implements Runnable {
     //   force-close was reachable only from the CONFIRM nag, the migration-zone rejection and the
     //   CONFIRM branch, so normal answers kept sending past 30 (measured generations 31 and 32).
     //   Supersedes the S6 no-Java-edit wording (user approval 2026-12-20).
+    // DECISION D75 [j13:S6-6.3.2-R3-APPROVAL] - the D68 gate read the counter of the PREVIOUS
+    //   activeReviewerRole, but the sending instance is chosen later by the pendingReviewerRole
+    //   switch, so an executor-to-reviewer turn checked the executor budget and let an exhausted
+    //   reviewer send past 30 (C-run 2026-12-21: reviewer generations 31/32/33). The gate now reads
+    //   the counter of the instance that WILL send and promotes the pending role before dispatch so
+    //   the force-close targets the reviewer. Supersedes the S6 no-Java-edit wording (approval 2026-12-21).
     /** Returns true when the budget is exhausted and the caller must skip this send. */
     boolean forceCloseIfBudgetExhausted() {
-        if (!GenerationBudget.forceCloseRequired(nextGenerationNumber() - 1)) return false;
+        boolean reviewerSend = activeReviewerRole != null || pendingReviewerRole != null;
+        if (!GenerationBudget.forceCloseRequired(nextGenerationNumber(reviewerSend) - 1)) return false;
+        if (pendingReviewerRole != null) {
+            activeReviewerRole = pendingReviewerRole;
+            pendingReviewerRole = null;
+        }
         AppLogger.warn("AutomationLoop: generation budget exhausted before send; force-closing");
         forceCloseActiveSession("generation budget exhausted before send");
         return true;

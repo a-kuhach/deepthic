@@ -25,9 +25,9 @@ class GenerationBudgetTest {
         assertEquals(GenerationBudget.Warning.FINAL, GenerationBudget.warningFor(30));
     }
     @Test
-    void warningStaysFinalBeyondTheBudget() {
-        assertEquals(GenerationBudget.Warning.FINAL, GenerationBudget.warningFor(31));
-        assertEquals(GenerationBudget.Warning.FINAL, GenerationBudget.warningFor(45));
+    void warningIsNoneBeyondTheBudget() {
+        assertEquals(GenerationBudget.Warning.NONE, GenerationBudget.warningFor(31));
+        assertEquals(GenerationBudget.Warning.NONE, GenerationBudget.warningFor(45));
     }
     @Test
     void regenerationIsAllowedUntilTheFirstWarning() {

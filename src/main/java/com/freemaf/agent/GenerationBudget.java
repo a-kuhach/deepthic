@@ -34,9 +34,14 @@ public final class GenerationBudget {
         return generation >= MODEL_SWITCH_AT;
     }
 
-    /** Warning for the send that becomes nextGeneration: NONE below 28, FINAL at 30 and above. */
+    // DECISION D76 [j13:S6-6.3.2-R3-APPROVAL] - warningFor returned FINAL for every generation at or
+    //   above 30, so a bypassed gate still injected a FINAL warning at 31/32/33. Warnings are the
+    //   28/29/30 schedule only; above the budget the schedule returns NONE. Defense-in-depth for D75.
+    //   Supersedes the S6 no-Java-edit wording (user approval 2026-12-21).
+    /** Warning for the send that becomes nextGeneration: NONE below 28 and above 30, FINAL at exactly 30. */
     public static Warning warningFor(int nextGeneration) {
-        if (nextGeneration >= TOTAL_BUDGET) return Warning.FINAL;
+        if (nextGeneration > TOTAL_BUDGET) return Warning.NONE;
+        if (nextGeneration == TOTAL_BUDGET) return Warning.FINAL;
         if (nextGeneration == TOTAL_BUDGET - 1) return Warning.TWO_LEFT;
         if (nextGeneration == FIRST_WARNING_AT) return Warning.THREE_LEFT;
         return Warning.NONE;

@@ -1067,11 +1067,18 @@ public final class CdpBootstrap {
         if (activePool == null || activePool.isEmpty()) return 0;
         QwenProfilePool.QwenAccount acc = reviewer ? activePool.reviewerAccount() : activePool.current();
         if (acc == null) return 0;
-        int next = (reviewer ? acc.reviewerGenerations() : acc.executorGenerations()) + 1;
-        if (reviewer) {
-            activePool.setReviewerGenerations(acc.nickname(), next);
-        } else {
-            activePool.setExecutorGenerations(acc.nickname(), next);
+        int current = reviewer ? acc.reviewerGenerations() : acc.executorGenerations();
+        // DECISION D77 [j13:S6-6.3.2-R3-APPROVAL] - the counter had no upper bound, so a bypassed gate let
+        //   it climb past 30 (C-run 2026-12-20/21: reviewer 31/32/33). Freeze at TOTAL_BUDGET: never lower a
+        //   stale above-budget counter, never raise it; the D75 gate is the primary stop, this is defense-in-depth.
+        //   Supersedes the S6 no-Java-edit wording (user approval 2026-12-21).
+        int next = current >= GenerationBudget.TOTAL_BUDGET ? current : current + 1;
+        if (next != current) {
+            if (reviewer) {
+                activePool.setReviewerGenerations(acc.nickname(), next);
+            } else {
+                activePool.setExecutorGenerations(acc.nickname(), next);
+            }
         }
         // DECISION D73 [j13:S6-6.3.2-R2-APPROVAL] - closure was written only at exactly 30 and never on
         //   quota-banner alignment, so an account could stay exhausted with closedAtMs=0 forever and block

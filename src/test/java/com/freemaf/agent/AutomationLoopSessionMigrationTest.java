@@ -857,6 +857,40 @@ class AutomationLoopSessionMigrationTest {
     }
 
     @Test
+    void preSendGateChecksThePendingReviewerInstance() throws Exception {
+        Config cfg = org.mockito.Mockito.spy(newConfig());
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.generations(false)).thenReturn(22);
+        when(boot.generations(true)).thenReturn(30);
+        AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                mock(StatusMarker.class), mock(PromptQueue.class), mock(QwenSession.class),
+                mock(PowerShellExecutor.class), cfg, boot);
+        Field pending = AutomationLoop.class.getDeclaredField("pendingReviewerRole");
+        pending.setAccessible(true);
+        pending.set(loop, "CODE_REVIEWER");
+        assertTrue(loop.forceCloseIfBudgetExhausted(), "an exhausted reviewer must be blocked even when the executor has budget");
+        Field pauseFlag = AutomationLoop.class.getDeclaredField("paused");
+        pauseFlag.setAccessible(true);
+        assertTrue(pauseFlag.getBoolean(loop), "rotation without a distinct reviewer account must pause");
+        assertTrue(loop.isReviewerRotationPause(), "the pause must be remembered as reviewer-caused");
+    }
+
+    @Test
+    void preSendGateAllowsPendingReviewerBelowBudget() throws Exception {
+        Config cfg = org.mockito.Mockito.spy(newConfig());
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        when(boot.generations(false)).thenReturn(30);
+        when(boot.generations(true)).thenReturn(12);
+        AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
+                mock(StatusMarker.class), mock(PromptQueue.class), mock(QwenSession.class),
+                mock(PowerShellExecutor.class), cfg, boot);
+        Field pending = AutomationLoop.class.getDeclaredField("pendingReviewerRole");
+        pending.setAccessible(true);
+        pending.set(loop, "JUDGE");
+        assertFalse(loop.forceCloseIfBudgetExhausted(), "a reviewer with budget must send even when the executor is exhausted");
+    }
+
+    @Test
     void rotationPauseRemembersTheReviewerRole() throws Exception {
         Config cfg = org.mockito.Mockito.spy(newConfig());
         AutomationLoop loop = new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class),
