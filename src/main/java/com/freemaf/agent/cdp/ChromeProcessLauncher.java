@@ -517,7 +517,8 @@ public final class ChromeProcessLauncher {
 
     static String buildStoreKillScript(Path storeRoot) {
         if (storeRoot == null) return "";
-        String store = storeRoot.toAbsolutePath().normalize().toString();
+        // DECISION S8PV-ESC [j16:S8-POSTVERDICT-ESCFIX-20261223_015517] - judge Code_Quality fix: double embedded apostrophes for the PowerShell single-quoted store literal so an apostrophe in the store path cannot malform the sweep script.
+        String store = storeRoot.toAbsolutePath().normalize().toString().replace("'", "''");
         StringBuilder sb = new StringBuilder();
         sb.append("$store = '").append(store).append("';");
         sb.append("$killed = 0;");

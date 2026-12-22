@@ -169,4 +169,16 @@ class ChromeProcessLauncherTest {
         int killed = ChromeProcessLauncher.killFrameworkStoreProcesses(null);
         assertEquals(0, killed, "null storeRoot yields zero kills");
     }
+
+    // DECISION S8PV-ESC [j16:S8-POSTVERDICT-ESCFIX-20261223_015517] - locks apostrophe doubling in the generated sweep script.
+    @Test
+    void buildStoreKillScriptEscapesEmbeddedApostrophe() {
+        Path store = Path.of("C:/Users/O'Brien/qwen-profiles");
+        String raw = store.toAbsolutePath().normalize().toString();
+        String script = ChromeProcessLauncher.buildStoreKillScript(store);
+        assertTrue(raw.contains("'"), "fixture path must contain an apostrophe");
+        assertTrue(script.contains(raw.replace("'", "''")), "store literal must embed the doubled-apostrophe path: " + script);
+        assertTrue(script.contains("taskkill /F /T /PID"), "PID-tree kill preserved: " + script);
+        assertFalse(script.contains("/IM"), "no image-name kill: " + script);
+    }
 }
