@@ -496,4 +496,54 @@ class QwenProfilePoolTest {
         assertFalse(pool.makeReviewerCurrent(""));
         assertFalse(pool.makeReviewerCurrent(null));
     }
+
+    @org.junit.jupiter.api.Test
+    void purgeAllDeletesProfileDirsAndStateFileAndClearsMemory(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) throws Exception {
+        QwenProfilePool pool = new QwenProfilePool(tempDir);
+        java.nio.file.Path p1 = tempDir.resolve("profile-01"); java.nio.file.Files.createDirectories(p1);
+        java.nio.file.Files.writeString(p1.resolve("test.txt"), "data");
+        java.nio.file.Path p2 = tempDir.resolve("profile-02"); java.nio.file.Files.createDirectories(p2);
+        java.nio.file.Path stray = tempDir.resolve("stray-dir"); java.nio.file.Files.createDirectories(stray);
+        java.nio.file.Files.writeString(tempDir.resolve("stray.txt"), "keep");
+        pool.insertAsNext("acc1", "profile-01");
+        pool.insertAsNext("acc2", "profile-02");
+        org.junit.jupiter.api.Assertions.assertTrue(java.nio.file.Files.exists(tempDir.resolve("pool.json")));
+        
+        QwenProfilePool.PurgeResult result = pool.purgeAll();
+        
+        org.junit.jupiter.api.Assertions.assertEquals(2, result.dirsDeleted());
+        org.junit.jupiter.api.Assertions.assertEquals(0, result.dirsFailed());
+        org.junit.jupiter.api.Assertions.assertTrue(result.stateFileDeleted());
+        org.junit.jupiter.api.Assertions.assertTrue(result.failures().isEmpty());
+        org.junit.jupiter.api.Assertions.assertFalse(java.nio.file.Files.exists(p1));
+        org.junit.jupiter.api.Assertions.assertFalse(java.nio.file.Files.exists(p2));
+        org.junit.jupiter.api.Assertions.assertTrue(java.nio.file.Files.exists(stray));
+        org.junit.jupiter.api.Assertions.assertTrue(java.nio.file.Files.exists(tempDir.resolve("stray.txt")));
+        org.junit.jupiter.api.Assertions.assertFalse(java.nio.file.Files.exists(tempDir.resolve("pool.json")));
+        org.junit.jupiter.api.Assertions.assertFalse(java.nio.file.Files.exists(tempDir.resolve("pool.json.tmp")));
+        org.junit.jupiter.api.Assertions.assertTrue(pool.accounts().isEmpty());
+        org.junit.jupiter.api.Assertions.assertEquals(0, pool.currentIndex());
+        org.junit.jupiter.api.Assertions.assertEquals(-1, pool.reviewerIndex());
+        
+        pool.load();
+        org.junit.jupiter.api.Assertions.assertTrue(pool.accounts().isEmpty());
+        
+        java.util.List<String> existing = new java.util.ArrayList<>();
+        try (var s = java.nio.file.Files.newDirectoryStream(tempDir)) {
+            for (java.nio.file.Path p : s) if (java.nio.file.Files.isDirectory(p)) existing.add(p.getFileName().toString());
+        }
+        org.junit.jupiter.api.Assertions.assertEquals("profile-01", QwenProfilePool.nextDirName(existing));
+    }
+
+    @org.junit.jupiter.api.Test
+    void purgeAllOnMissingStoreIsCleanNoOp(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) {
+        java.nio.file.Path missing = tempDir.resolve("missing");
+        QwenProfilePool pool = new QwenProfilePool(missing);
+        QwenProfilePool.PurgeResult result = pool.purgeAll();
+        org.junit.jupiter.api.Assertions.assertEquals(0, result.dirsDeleted());
+        org.junit.jupiter.api.Assertions.assertEquals(0, result.dirsFailed());
+        org.junit.jupiter.api.Assertions.assertFalse(result.stateFileDeleted());
+        org.junit.jupiter.api.Assertions.assertTrue(result.failures().isEmpty());
+        org.junit.jupiter.api.Assertions.assertTrue(pool.accounts().isEmpty());
+    }
 }

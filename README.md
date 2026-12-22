@@ -1,6 +1,6 @@
 # Qwen MAF
 
-**Version: beta v0.4.5**
+**Version: beta v0.5.0**
 
 A Windows bridge that drives Chrome tabs on the Qwen Chat web app (https://chat.qwen.ai/) and uses them as a remote LLM agent for your project.
 
@@ -24,6 +24,7 @@ The active transport is the in-house CDP (Chrome DevTools Protocol) client built
 - Rotation is sequential. Each account has a budget of 15 + 15 + 15 = 45 generations: 15 generations on Qwen4-Max, 15 on Qwen3.8-Max (switch before generation 16), then 15 on Qwen3.8-Omni-Flash (switch before generation 31) - exactly three model selections per session.
 - Warnings are prepended before generations 43, 44 and 45. From the first warning send, regeneration is forbidden.
 - When an account reaches generation 45 the framework stores a closure timestamp. The cooldown is exactly 24 hours from that stored timestamp. During the pause the status area shows a countdown, and the add-account button is available only during the pause.
+- Clear Accounts (top row) is enabled only at full stop - STOPPED with no start in flight and no pipeline running - and is never hidden. It opens a warning confirmation listing every consequence; Cancel changes nothing. On OK it closes the executor, the reviewer and any plain add-profile Chrome window, kills only framework-owned store-root Chrome processes by PID tree (your own Chrome windows are untouched), deletes every profile-NN folder and pool.json, and resets the generation counters, cooldown timestamps, stored tab ids and resume state. This is irreversible: every account must be logged in again.
 
 ## Budgets
 

@@ -143,4 +143,30 @@ class ChromeProcessLauncherTest {
         assertEquals("C:\\a b", ChromeProcessLauncher.extractUserDataDir("chrome.exe \"--user-data-dir=C:\\a b\""));
         assertNull(ChromeProcessLauncher.extractUserDataDir("chrome.exe --no-first-run"));
     }
+
+
+    @Test
+    void buildStoreKillScriptContainsStorePathAndTaskkill() {
+        Path store = Path.of(AgentConstants.PROFILE_STORE_DIR).toAbsolutePath().normalize();
+        String script = ChromeProcessLauncher.buildStoreKillScript(store);
+        assertTrue(script.contains(store.toString()), "script must embed normalized store path: " + script);
+        assertTrue(script.contains("taskkill /F /T /PID"), "script must use PID-tree kill: " + script);
+        assertFalse(script.contains("/IM"), "no image-name kill: " + script);
+        assertFalse(script.contains("Stop-Process"), "no PowerShell Stop-Process: " + script);
+    }
+
+    @Test
+    void buildStoreKillScriptDoesNotRequireDebuggingPort() {
+        Path store = Path.of(AgentConstants.PROFILE_STORE_DIR).toAbsolutePath().normalize();
+        String script = ChromeProcessLauncher.buildStoreKillScript(store);
+        assertFalse(script.contains("--remote-debugging-port"), "sweep must not require CDP port: " + script);
+    }
+
+    @Test
+    void buildStoreKillScriptHandlesNullStoreRoot() {
+        String script = ChromeProcessLauncher.buildStoreKillScript(null);
+        assertEquals("", script, "null storeRoot yields empty script");
+        int killed = ChromeProcessLauncher.killFrameworkStoreProcesses(null);
+        assertEquals(0, killed, "null storeRoot yields zero kills");
+    }
 }

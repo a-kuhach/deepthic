@@ -124,6 +124,7 @@ public final class MainFrame extends JFrame {
     private final JLabel cooldownLabel = new JLabel();
     private javax.swing.Timer cooldownTimer;
     private javax.swing.JButton addAccountButton;
+    private JButton clearAccountsButton;
 
 
 
@@ -162,6 +163,10 @@ public final class MainFrame extends JFrame {
     private volatile AutomationLoop currentLoop;
     private volatile boolean recoveryRunning = false;
     private volatile Thread cdpLoopThread;
+
+    // DECISION purge-reentrancy guard [j14:A14-DEFAULTS-ACCEPTED-20261221]:
+    //   button is disabled-not-hidden (D-c); this guard prevents double execution.
+    private final java.util.concurrent.atomic.AtomicBoolean purgeRunning = new java.util.concurrent.atomic.AtomicBoolean(false);
 
     private final com.freemaf.agent.cdp.CdpBootstrap cdpBootstrap;
 
@@ -500,9 +505,11 @@ public final class MainFrame extends JFrame {
         addAccountButton = new JButton("Add Account");
         addAccountButton.setVisible(false);
 
+        clearAccountsButton = new JButton("Clear Accounts");
 
 
-        JButton[] buttons = {fontDown, fontUp, startButton, restartButton, calibrationButton, clearChatButton, addAccountButton};
+
+        JButton[] buttons = {fontDown, fontUp, startButton, restartButton, calibrationButton, clearChatButton, addAccountButton, clearAccountsButton};
 
         int btnHeight = AgentConstants.ROW1_BUTTON_MIN_HEIGHT_PX;
 
@@ -558,6 +565,7 @@ public final class MainFrame extends JFrame {
 
         clearChatButton.addActionListener(e -> clearChatAction());
         addAccountButton.addActionListener(e -> offerCooldownAddAccount());
+        clearAccountsButton.addActionListener(e -> purgeAccountsAction());
 
         fontDown.addActionListener(e -> adjustFont(-1));
 
@@ -1139,9 +1147,9 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
             boolean recovered = false;
             try {
                 if (cdpBootstrap == null) { appendSystem("Account recovery needs CDP mode."); return; }
-                if (!showConfirmDialog(
+                if (!showConfirmDialog(new ConfirmRequest(
                         "All Qwen models are exhausted on the executor account. Log in to ONE new account now?",
-                        "New Qwen account required")) {
+                        "New Qwen account required", JOptionPane.INFORMATION_MESSAGE))) {
                     appendSystem("Account recovery declined; the run stays paused.");
                     return;
                 }
@@ -1293,6 +1301,8 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
 
         startButton.setText("<html><center>" + glyph + "<br>Shift+F12</center></html>");
 
+        refreshClearAccountsButton();
+
     }
 
 
@@ -1440,9 +1450,9 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
                         while (!QwenProfilePool.canStartPipeline(qwenPool.accounts().size())) {
                             int poolHeld = qwenPool.accounts().size();
                             appendSystem("Qwen account pool: " + poolHeld + " of 2 required; adding the next account.");
-                            if (!showConfirmDialog(
+                            if (!showConfirmDialog(new ConfirmRequest(
                                     "Play requires at least two Qwen accounts. Log in to the next account now?",
-                                    "Qwen account required")) {
+                                    "Qwen account required", JOptionPane.INFORMATION_MESSAGE))) {
                                 String gateWhy = "start blocked: pool holds " + qwenPool.accounts().size() + " of 2 Qwen accounts;";
                                 throw new CompletionException(new IllegalStateException(
                                         gateWhy + " the second account is missing (user declined)"));
@@ -1699,22 +1709,155 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
 
 
 
-    private boolean showConfirmDialog(String message, String title) throws Exception {
+    // DECISION D-c [j14:A14-DEFAULTS-ACCEPTED-20261221]: purge button disabled-not-hidden outside full stop.
+    private record ConfirmRequest(String message, String title, int messageType) {}
 
+    private boolean showConfirmDialog(ConfirmRequest req) throws Exception {
         final boolean[] done = {false};
-
         SwingUtilities.invokeAndWait(() -> {
-
-            int result = JOptionPane.showConfirmDialog(MainFrame.this, message, title,
-
-                    JOptionPane.OK_CANCEL_OPTION, JOptionPane.INFORMATION_MESSAGE);
-
+            int result = JOptionPane.showConfirmDialog(MainFrame.this, req.message(), req.title(),
+                    JOptionPane.OK_CANCEL_OPTION, req.messageType());
             done[0] = result == JOptionPane.OK_OPTION;
-
         });
-
         return done[0];
+    }
 
+    /**
+     * S8 step 8.6: sole enablement locus of the Clear Accounts button.
+     * DECISION D-c [j14:A14-DEFAULTS-ACCEPTED-20261221]: the button is visible but DISABLED
+     *   outside the full-stop state; enablement is PurgeGate.fullStop over the frame snapshot
+     *   AND the purge re-entrancy guard; the button is never hidden.
+     */
+    private void refreshClearAccountsButton() {
+        if (clearAccountsButton == null) return;
+        clearAccountsButton.setEnabled(PurgeGate.fullStop(buildFullStopSnapshot()) && !purgeRunning.get());
+    }
+
+    /**
+     * S8 Feature 2: full account purge execution sequence.
+     * Runs on a daemon background thread; never blocks the EDT.
+     * DECISION D-c/D-d [j14:A14-DEFAULTS-ACCEPTED-20261221]: button disabled-not-hidden; no auto add-account after purge.
+     * DECISION close-before-delete R4/R6 [j15:S7-7.11-CLOSURE-20261222_044315]: stopAndClose before deletion.
+     * DECISION store-root-only sweep R7 [j15:S7-7.11-CLOSURE-20261222_044315]: killFrameworkStoreProcesses.
+     * DECISION KEEP-25 VALUE reset (TASK A14-TASK-20261221 section 6): five setters, no key added or removed.
+     */
+    private void purgeAccountsAction() {
+        // EDT entry: re-check full stop and acquire re-entrancy guard
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(this::purgeAccountsAction);
+            return;
+        }
+        PurgeGate.Snapshot entrySnapshot = buildFullStopSnapshot();
+        if (!PurgeGate.fullStop(entrySnapshot)) {
+            appendSystem("Clear Accounts: not in full-stop state; action refused.");
+            return;
+        }
+        if (!purgeRunning.compareAndSet(false, true)) {
+            appendSystem("Clear Accounts: purge already in progress.");
+            return;
+        }
+
+        Thread purgeThread = new Thread(() -> {
+            try {
+                // Step 1: Re-check full stop via invokeAndWait snapshot read
+                final PurgeGate.Snapshot[] snapshotHolder = new PurgeGate.Snapshot[1];
+                SwingUtilities.invokeAndWait(() -> snapshotHolder[0] = buildFullStopSnapshot());
+                if (!PurgeGate.fullStop(snapshotHolder[0])) {
+                    appendSystem("Clear Accounts: state changed; purge aborted.");
+                    return;
+                }
+
+                // Step 2: WARNING confirmation dialog with full consequences
+                String confirmMsg = "This will permanently delete:\n"
+                        + "- All Chrome profiles in agent/cache/qwen-profiles/\n"
+                        + "- All generation counters and cooldown timestamps\n"
+                        + "- All stored knowledge (nicknames, tab IDs, resume state)\n"
+                        + "- All running browser sessions (executor and reviewer)\n\n"
+                        + "This action is IRREVERSIBLE. You will need to log in again.\n\n"
+                        + "Do you want to proceed?";
+                ConfirmRequest req = new ConfirmRequest(confirmMsg, "Clear All Accounts", JOptionPane.WARNING_MESSAGE);
+                boolean confirmed = showConfirmDialog(req);
+                if (!confirmed) {
+                    appendSystem("Clear Accounts: cancelled by user.");
+                    return;
+                }
+
+                // Step 3: Post-OK full-stop re-check
+                SwingUtilities.invokeAndWait(() -> snapshotHolder[0] = buildFullStopSnapshot());
+                if (!PurgeGate.fullStop(snapshotHolder[0])) {
+                    appendSystem("Clear Accounts: state changed after confirmation; purge aborted.");
+                    return;
+                }
+
+                // Step 4: Close both instances (stopAndClose)
+                // DECISION R4/R6 [j15:S7-7.11-CLOSURE-20261222_044315]: escalate to full closure.
+                AppLogger.info("purgeAccountsAction: closing both CDP instances");
+                if (cdpBootstrap != null) {
+                    cdpBootstrap.stopAndClose();
+                }
+                appendSystem("Clear Accounts: browser sessions closed.");
+
+                // Step 5: Store-root sweep (orphan/plain transient cleanup)
+                // DECISION R7 [j15:S7-7.11-CLOSURE-20261222_044315]: store-root-only PID-tree kill.
+                java.nio.file.Path storeRoot = java.nio.file.Path.of(AgentConstants.PROFILE_STORE_DIR).toAbsolutePath().normalize();
+                int sweepCount = com.freemaf.agent.cdp.ChromeProcessLauncher.killFrameworkStoreProcesses(storeRoot);
+                AppLogger.info("purgeAccountsAction: store sweep killed " + sweepCount + " process(es)");
+                if (sweepCount > 0) {
+                    appendSystem("Clear Accounts: terminated " + sweepCount + " orphan browser process(es).");
+                }
+
+                // Step 6: Delete profile directories and pool state
+                QwenProfilePool pool = QwenProfilePool.production();
+                pool.load();
+                QwenProfilePool.PurgeResult purgeResult = pool.purgeAll();
+                AppLogger.info("purgeAccountsAction: purgeAll dirsDeleted=" + purgeResult.dirsDeleted()
+                        + " dirsFailed=" + purgeResult.dirsFailed() + " stateFileDeleted=" + purgeResult.stateFileDeleted());
+                appendSystem("Clear Accounts: deleted " + purgeResult.dirsDeleted() + " profile director(ies), "
+                        + (purgeResult.stateFileDeleted() ? "pool state file removed" : "pool state file absent") + ".");
+                if (purgeResult.dirsFailed() > 0 || !purgeResult.failures().isEmpty()) {
+                    appendSystem("Clear Accounts: WARNING - " + purgeResult.dirsFailed() + " deletion failure(s):");
+                    for (String failure : purgeResult.failures()) {
+                        appendSystem("  - " + failure);
+                    }
+                }
+
+                // Step 7: Reload both pool instances (empty)
+                pool.load();
+                if (cdpBootstrap != null && cdpBootstrap.activePool() != null) {
+                    cdpBootstrap.activePool().load();
+                }
+                AppLogger.info("purgeAccountsAction: pools reloaded empty");
+
+                // Step 8: Reset the five config values via existing setters (KEEP-25 intact)
+                config.setExecutorMessageCount(0);
+                config.setResumeAfterStop(false);
+                config.setResumeAfterStopRole("EXECUTOR");
+                config.setCdpExecutorTabId("");
+                config.setCdpReviewerTabId("");
+                AppLogger.info("purgeAccountsAction: five config keys reset to defaults");
+                appendSystem("Clear Accounts: configuration reset (message count, resume state, tab IDs).");
+
+                // Step 9: Final report
+                appendSystem("Clear Accounts: complete. Application stays STOPPED; pool is empty.");
+                appendSystem("Next Play will re-enter the two-account start gate and add accounts as needed.");
+
+            } catch (Exception ex) {
+                AppLogger.error("purgeAccountsAction failed: " + ex.getMessage());
+                appendSystem("Clear Accounts: ERROR - " + ex.getMessage());
+            } finally {
+                purgeRunning.set(false);
+            }
+        }, "AccountPurge");
+        purgeThread.setDaemon(true);
+        purgeThread.start();
+    }
+
+    private PurgeGate.Snapshot buildFullStopSnapshot() {
+        boolean startInFlight = startSequenceRunning || recoveryRunning
+                || (pendingCdpStart != null && !pendingCdpStart.isDone());
+        boolean pipelineRunning = (currentLoop != null)
+                || (cdpLoopThread != null && cdpLoopThread.isAlive());
+        return new PurgeGate.Snapshot(currentState, startInFlight, pipelineRunning);
     }
 
     /** S2 2.2.2 captcha fix: bounded OK dialog for the manual Qwen login in plain Chrome (no CDP).

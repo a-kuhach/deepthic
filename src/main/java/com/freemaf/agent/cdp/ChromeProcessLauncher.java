@@ -498,4 +498,77 @@ public final class ChromeProcessLauncher {
         }
     }
 
+
+
+
+    /**
+
+     * S8 Feature 2: builds a PowerShell script that kills framework-owned Chrome processes under the given
+
+     * store root. The script filters Win32_Process by name (chrome.exe/chrome-headless-shell.exe) and by
+
+     * CommandLine containing '--user-data-dir=' + the normalized absolute store path. Each match is killed
+
+     * via taskkill /F /T /PID (no /IM, no image-name-only kill). Returns the script as a string.
+
+     * DECISION R7 [j15:S7-7.11-CLOSURE-20261222_044315]: store-root-only PID-tree kill, no broad sweep.
+
+     */
+
+    static String buildStoreKillScript(Path storeRoot) {
+        if (storeRoot == null) return "";
+        String store = storeRoot.toAbsolutePath().normalize().toString();
+        StringBuilder sb = new StringBuilder();
+        sb.append("$store = '").append(store).append("';");
+        sb.append("$killed = 0;");
+        sb.append("Get-CimInstance Win32_Process -Filter \"name='chrome.exe' or name='chrome-headless-shell.exe'\" -ErrorAction SilentlyContinue | ForEach-Object {");
+        sb.append("  if ($_.CommandLine -and $_.CommandLine.Contains('--user-data-dir=' + $store)) {");
+        sb.append("    taskkill /F /T /PID $_.ProcessId 2>$null | Out-Null;");
+        sb.append("    $killed++;");
+        sb.append("  }");
+        sb.append("}");
+        sb.append("Write-Output ('KILLED=' + $killed)");
+        return sb.toString();
+    }
+
+
+
+    /**
+
+     * S8 Feature 2: executes the store-root kill script and returns the count of killed processes.
+
+     * This sweep covers orphaned CDP Chrome and the plain-Chrome add-profile transient (no port required).
+
+     * Returns 0 on any failure (logged via AppLogger).
+
+     */
+
+    public static int killFrameworkStoreProcesses(Path storeRoot) {
+
+        if (storeRoot == null) return 0;
+
+        String script = buildStoreKillScript(storeRoot);
+
+        if (script.isEmpty()) return 0;
+
+        try {
+
+            for (String line : runPowerShell(script)) {
+
+                String t = line.trim();
+
+                if (t.startsWith("KILLED=")) return (int) parseLong(t.substring(7), 0L);
+
+            }
+
+        } catch (IOException e) {
+
+            AppLogger.warn("ChromeProcessLauncher.killFrameworkStoreProcesses: " + e.getMessage());
+
+        }
+
+        return 0;
+
+    }
+
 }

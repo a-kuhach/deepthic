@@ -371,5 +371,74 @@ public final class QwenProfilePool {
         }
         return -1;
     }
+
+    public record PurgeResult(int dirsDeleted, int dirsFailed, boolean stateFileDeleted, java.util.List<String> failures) {
+        public PurgeResult {
+            failures = failures == null ? java.util.List.of() : java.util.Collections.unmodifiableList(failures);
+        }
+    }
+
+    /**
+     * S8 Feature 2: deletes every framework-owned profile directory and the pool state file,
+     * then clears the in-memory pool. NEVER calls save() to avoid resurrection.
+     * DECISION close-before-delete escalation R4/R6 [j15:S7-7.11-CLOSURE-20261222_044315].
+     */
+    public synchronized PurgeResult purgeAll() {
+        java.util.List<String> failures = new java.util.ArrayList<>();
+        int dirsDeleted = 0;
+        int dirsFailed = 0;
+        boolean stateFileDeleted = false;
+
+        accounts.clear();
+        currentIndex = 0;
+        reviewerIndex = -1;
+
+        if (!Files.exists(storeRoot)) {
+            AppLogger.info("QwenProfilePool.purgeAll: storeRoot absent, memory cleared");
+            return new PurgeResult(0, 0, false, failures);
+        }
+
+        try (var stream = Files.newDirectoryStream(storeRoot)) {
+            for (Path path : stream) {
+                if (Files.isDirectory(path) && path.getFileName().toString().startsWith(DIR_PREFIX)) {
+                    try {
+                        deleteRecursively(path);
+                        dirsDeleted++;
+                        AppLogger.info("QwenProfilePool.purgeAll: deleted " + path.getFileName());
+                    } catch (IOException e) {
+                        dirsFailed++;
+                        String msg = "delete failed " + path.getFileName() + ": " + e.getMessage();
+                        failures.add(msg);
+                        AppLogger.warn("QwenProfilePool.purgeAll: " + msg);
+                    }
+                }
+            }
+        } catch (IOException e) {
+            String msg = "scan failed: " + e.getMessage();
+            failures.add(msg);
+            AppLogger.warn("QwenProfilePool.purgeAll: " + msg);
+        }
+
+        try {
+            if (Files.deleteIfExists(stateFile)) stateFileDeleted = true;
+            Files.deleteIfExists(storeRoot.resolve(STATE_FILE_NAME + ".tmp"));
+        } catch (IOException e) {
+            String msg = "state file delete failed: " + e.getMessage();
+            failures.add(msg);
+            AppLogger.warn("QwenProfilePool.purgeAll: " + msg);
+        }
+
+        AppLogger.info("QwenProfilePool.purgeAll: dirsDeleted=" + dirsDeleted + " dirsFailed=" + dirsFailed + " stateFileDeleted=" + stateFileDeleted);
+        return new PurgeResult(dirsDeleted, dirsFailed, stateFileDeleted, failures);
+    }
+
+    private static void deleteRecursively(Path dir) throws IOException {
+        try (var stream = Files.walk(dir)) {
+            stream.sorted(java.util.Comparator.reverseOrder())
+                  .forEach(p -> {
+                      try { Files.deleteIfExists(p); } catch (IOException ignored) {}
+                  });
+        }
+    }
 }
 
