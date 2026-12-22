@@ -173,10 +173,12 @@ class RulesContentTest {
         assertTrue(content.contains("Session migration protocol"));
         assertTrue(content.contains("AGENT_SESSION_MIGRATE_START"));
         assertTrue(content.contains("AGENT_SESSION_MIGRATE_CONFIRM"));
-        assertTrue(content.contains("15 + 15 = 30"));
-        assertTrue(content.contains("generation 28"));
-        assertTrue(content.contains("generation 29"));
-        assertTrue(content.contains("generation 30"));
+        assertTrue(content.contains("15 + 15 + 15 = 45"));
+        assertTrue(content.contains("generation 43"));
+        assertTrue(content.contains("generation 44"));
+        assertTrue(content.contains("generation 45"));
+        assertTrue(content.contains("Qwen3.8-Omni-Flash"));
+        assertTrue(content.contains("before generation 31"));
         assertTrue(content.contains("regeneration is FORBIDDEN"));
         assertTrue(content.contains("fence-less CONFIRM is REJECTED"));
         assertTrue(content.contains("force-closes"));

@@ -72,6 +72,9 @@ public final class QwenSelectors {
     /** Selected-option modifier, read right after the pick without reopening the picker. */
     public static final String MODEL_SELECTED_TOKEN = "--selected";
 
+    /** S7 [j15:S7-7.6-PROBE]: secondary-list expander; structural class token, locale-independent. */
+    public static final String MODEL_SUBMENU_EXPANDER = "div.wms-more-entry";
+
     /** Target model at session open (D29). The generation-16 switch is S2.4. */
     public static final String MODEL_NAME_QWEN4_MAX = "Qwen4-Max";
 
@@ -91,7 +94,11 @@ public final class QwenSelectors {
     public static final String ATTACHMENT_NODE = "div.file-card-list";
 
     /** Target model for the R4 quota auto-fallback (2.3R.5). Per-chat state; D30 no per-generation re-check. */
-    public static final String MODEL_NAME_QWEN38_MAX = "Qwen3.8-Max";
+
+    public static final String MODEL_NAME_QWEN38_MAX = "Qwen3.8-Max";
+
+    /** S7 [j15:S7-7.1-OPEN]: tier-3 target model display name. Submenu structural selectors are added only after the 7.6 probe. */
+    public static final String MODEL_NAME_QWEN38_OMNI_FLASH = "Qwen3.8-Omni-Flash";
 
     /** Own user message container; the edit button lives under the LAST one (measured 2.3R.4). */
     public static final String USER_MESSAGE = "div.qwen-chat-message-user";

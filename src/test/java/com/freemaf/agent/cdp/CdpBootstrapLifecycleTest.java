@@ -740,13 +740,13 @@ class CdpBootstrapLifecycleTest {
             pool.load();
             pool.insertAsNext("A", "profile-01");
             pool.insertAsNext("B", "profile-02");
-            pool.setReviewerGenerations("B", 31);
-            CdpBootstrap boot = new CdpBootstrap(new Config());
-            Field f = CdpBootstrap.class.getDeclaredField("activePool");
-            f.setAccessible(true);
-            f.set(boot, pool);
-            assertEquals(31, boot.recordGeneration(true));
-            assertEquals(31, pool.reviewerAccount().reviewerGenerations());
+            pool.setReviewerGenerations("B", 45);
+            CdpBootstrap boot = new CdpBootstrap(new Config());
+            Field f = CdpBootstrap.class.getDeclaredField("activePool");
+            f.setAccessible(true);
+            f.set(boot, pool);
+            assertEquals(45, boot.recordGeneration(true));
+            assertEquals(45, pool.reviewerAccount().reviewerGenerations());
             assertTrue(pool.reviewerAccount().closedAtMs() > 0L, "an exhausted account must carry a closure timestamp");
         } finally {
             try (var walk = Files.walk(scratch)) {
@@ -768,8 +768,8 @@ class CdpBootstrapLifecycleTest {
             Field f = CdpBootstrap.class.getDeclaredField("activePool");
             f.setAccessible(true);
             f.set(boot, pool);
-            boot.alignPhase(true, 30);
-            assertEquals(30, pool.reviewerAccount().reviewerGenerations());
+            boot.alignPhase(true, 45);
+            assertEquals(45, pool.reviewerAccount().reviewerGenerations());
             assertTrue(pool.reviewerAccount().closedAtMs() > 0L, "alignment to the budget end must close the account");
         } finally {
             try (var walk = Files.walk(scratch)) {
@@ -786,14 +786,14 @@ class CdpBootstrapLifecycleTest {
             pool.load();
             pool.insertAsNext("A", "profile-01");
             pool.insertAsNext("B", "profile-02");
-            pool.setReviewerGenerations("B", 30);
-            pool.setClosedAt("B", 12345L);
-            CdpBootstrap boot = new CdpBootstrap(new Config());
-            Field f = CdpBootstrap.class.getDeclaredField("activePool");
-            f.setAccessible(true);
-            f.set(boot, pool);
-            assertEquals(30, boot.recordGeneration(true));
-            assertEquals(30, pool.reviewerAccount().reviewerGenerations());
+            pool.setReviewerGenerations("B", 45);
+            pool.setClosedAt("B", 12345L);
+            CdpBootstrap boot = new CdpBootstrap(new Config());
+            Field f = CdpBootstrap.class.getDeclaredField("activePool");
+            f.setAccessible(true);
+            f.set(boot, pool);
+            assertEquals(45, boot.recordGeneration(true));
+            assertEquals(45, pool.reviewerAccount().reviewerGenerations());
             assertEquals(12345L, pool.reviewerAccount().closedAtMs());
         } finally {
             try (var walk = Files.walk(scratch)) {

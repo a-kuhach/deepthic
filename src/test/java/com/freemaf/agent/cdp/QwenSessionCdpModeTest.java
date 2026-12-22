@@ -279,7 +279,7 @@ class QwenSessionCdpModeTest {
     }
 
     @Test
-    void getValidResponseThrowsBothModelsExhaustedWhenBannerPersistsAfterFallback() throws Exception {
+    void getValidResponseThrowsAllModelsExhaustedWhenBannerPersistsAfterFallback() throws Exception {
         Config config = Mockito.mock(Config.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
@@ -289,8 +289,8 @@ class QwenSessionCdpModeTest {
                 .thenThrow(new QuotaExceededException("Qwen quota banner detected: second"));
         when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)).thenReturn(true);
         QwenSession session = new QwenSession(config, cdpBootstrap);
-        com.freemaf.agent.cdp.BothModelsExhaustedException ex = org.junit.jupiter.api.Assertions.assertThrows(
-                com.freemaf.agent.cdp.BothModelsExhaustedException.class,
+        com.freemaf.agent.cdp.AllModelsExhaustedException ex = org.junit.jupiter.api.Assertions.assertThrows(
+                com.freemaf.agent.cdp.AllModelsExhaustedException.class,
                 () -> session.getValidResponse("task"));
         assertTrue(ex.getMessage().contains("fallback"), "must name the fallback failure: " + ex.getMessage());
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).editResendLastUserMessage();
@@ -299,7 +299,7 @@ class QwenSessionCdpModeTest {
     }
 
     @Test
-    void getValidResponseThrowsBothModelsExhaustedWhenModelSwitchFails() throws Exception {
+    void getValidResponseThrowsAllModelsExhaustedWhenModelSwitchFails() throws Exception {
         Config config = Mockito.mock(Config.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
@@ -308,8 +308,8 @@ class QwenSessionCdpModeTest {
                 .thenThrow(new QuotaExceededException("Qwen quota banner detected"));
         when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)).thenReturn(false);
         QwenSession session = new QwenSession(config, cdpBootstrap);
-        com.freemaf.agent.cdp.BothModelsExhaustedException ex = org.junit.jupiter.api.Assertions.assertThrows(
-                com.freemaf.agent.cdp.BothModelsExhaustedException.class,
+        com.freemaf.agent.cdp.AllModelsExhaustedException ex = org.junit.jupiter.api.Assertions.assertThrows(
+                com.freemaf.agent.cdp.AllModelsExhaustedException.class,
                 () -> session.getValidResponse("task"));
         assertTrue(ex.getMessage().contains("model switch"), "must name the model switch failure: " + ex.getMessage());
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX);
@@ -317,23 +317,24 @@ class QwenSessionCdpModeTest {
     }
 
     @Test
-    void getValidResponseThrowsBothModelsExhaustedWhenAlreadyOnFallbackModel() throws Exception {
+    void getValidResponseFallsBackToTier3WhenAlreadyOnTier2Model() throws Exception {
         Config config = Mockito.mock(Config.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
-        when(cdpBootstrap.accountNickname(org.mockito.ArgumentMatchers.anyBoolean())).thenReturn("Thirty");
+        when(cdpBootstrap.generations(org.mockito.ArgumentMatchers.anyBoolean())).thenReturn(20);
         when(cdpQwen.readCurrentModel()).thenReturn(QwenSelectors.MODEL_NAME_QWEN38_MAX);
+        String valid = "[EXECUTOR]" + System.lineSeparator() + "Write-Output \"USER_MSG: ok\"";
         when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
-                .thenThrow(new QuotaExceededException("Qwen quota banner detected"));
+                .thenThrow(new QuotaExceededException("Qwen quota banner detected"))
+                .thenReturn(valid);
+        when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_OMNI_FLASH)).thenReturn(true);
         QwenSession session = new QwenSession(config, cdpBootstrap);
-        com.freemaf.agent.cdp.BothModelsExhaustedException ex = org.junit.jupiter.api.Assertions.assertThrows(
-                com.freemaf.agent.cdp.BothModelsExhaustedException.class,
-                () -> session.getValidResponse("task"));
-        org.junit.jupiter.api.Assertions.assertEquals("Thirty", ex.nickname());
-        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.never()).editResendLastUserMessage();
-        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.never())
-                .ensureModel(org.mockito.ArgumentMatchers.anyString());
+        com.freemaf.agent.AgentResponse resp = session.getValidResponse("task");
+        org.junit.jupiter.api.Assertions.assertNotNull(resp);
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).ensureModel(QwenSelectors.MODEL_NAME_QWEN38_OMNI_FLASH);
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).editResendLastUserMessage();
+        org.mockito.Mockito.verify(cdpBootstrap, org.mockito.Mockito.times(1)).alignPhase(false, 30);
     }
     @Test
     void sendRecordsOneGeneration() throws Exception {
@@ -519,21 +520,28 @@ class QwenSessionCdpModeTest {
     }
 
     @Test
-    void closedAtIsWrittenOnlyAtThirtyForEitherInstance() throws Exception {
+    void closedAtIsWrittenOnlyAtFortyFiveForEitherInstance() throws Exception {
         QwenProfilePool pool = scratchPool("s243closed-");
         try {
             pool.load();
             pool.insertAsNext("Exec", "profile-01");
             pool.insertAsNext("Rev", "profile-02");
             CdpBootstrap boot = bootWithPool(pool);
-            pool.setExecutorGenerations("Exec", 28);
-            org.junit.jupiter.api.Assertions.assertEquals(29, boot.recordGeneration(false));
+            pool.setExecutorGenerations("Exec", 43);
+
+            org.junit.jupiter.api.Assertions.assertEquals(44, boot.recordGeneration(false));
+
             org.junit.jupiter.api.Assertions.assertEquals(0L, pool.current().closedAtMs());
-            org.junit.jupiter.api.Assertions.assertEquals(30, boot.recordGeneration(false));
-            assertTrue(pool.current().closedAtMs() > 0L, "executor closure at 30 must stamp the account");
-            pool.setReviewerGenerations("Rev", 29);
-            org.junit.jupiter.api.Assertions.assertEquals(30, boot.recordGeneration(true));
-            assertTrue(pool.reviewerAccount().closedAtMs() > 0L, "D59: reviewer closure at 30 stamps too");
+
+            org.junit.jupiter.api.Assertions.assertEquals(45, boot.recordGeneration(false));
+
+            assertTrue(pool.current().closedAtMs() > 0L, "executor closure at 45 must stamp the account");
+
+            pool.setReviewerGenerations("Rev", 44);
+
+            org.junit.jupiter.api.Assertions.assertEquals(45, boot.recordGeneration(true));
+
+            assertTrue(pool.reviewerAccount().closedAtMs() > 0L, "D59: reviewer closure at 45 stamps too");
         } finally {
             dropScratch(pool);
         }
@@ -548,7 +556,7 @@ class QwenSessionCdpModeTest {
         org.junit.jupiter.api.Assertions.assertEquals(0, boot.recordGeneration(false));
         org.junit.jupiter.api.Assertions.assertEquals(0, boot.recordGeneration(true));
         boot.alignPhase(false, 15);
-        boot.alignPhase(true, 30);
+        boot.alignPhase(true, 45);
         org.junit.jupiter.api.Assertions.assertEquals("", boot.accountNickname(false));
     }
     @Test
@@ -626,12 +634,14 @@ class QwenSessionCdpModeTest {
     }
 
     @Test
-    void quotaSwitchAfterSixteenAddsNoThirdSelection() throws Exception {
+    void quotaSwitchAfterSixteenConsumesTheTier3Slot() throws Exception {
         Config config = Mockito.mock(Config.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
+        when(cdpQwen.readCurrentModel()).thenReturn(QwenSelectors.MODEL_NAME_QWEN38_MAX);
         when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)).thenReturn(true);
+        when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_OMNI_FLASH)).thenReturn(true);
         when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
                 .thenReturn("Write-Output \"USER_MSG: ok\"")
                 .thenThrow(new QuotaExceededException("banner"))
@@ -643,12 +653,15 @@ class QwenSessionCdpModeTest {
         session.getValidResponse("t2");
         session.setNextGenerationNumber(21);
         session.getValidResponse("t3");
-        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(2))
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1))
                 .ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX);
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1))
+                .ensureModel(QwenSelectors.MODEL_NAME_QWEN38_OMNI_FLASH);
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1)).editResendLastUserMessage();
     }
 
     @Test
-    void noScheduledModelSelectionOutsideGenerationSixteen() throws Exception {
+    void noScheduledModelSelectionOutsideGenerationSixteenAndThirtyOne() throws Exception {
         Config config = Mockito.mock(Config.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
@@ -656,8 +669,8 @@ class QwenSessionCdpModeTest {
         when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
                 .thenReturn("Write-Output \"USER_MSG: ok\"");
         QwenSession session = new QwenSession(config, cdpBootstrap);
-        for (int g = 1; g <= 30; g++) {
-            if (g == 16) continue;
+        for (int g = 1; g <= 45; g++) {
+            if (g == 16 || g == 31) continue;
             session.setNextGenerationNumber(g);
             session.getValidResponse("task" + g);
         }
@@ -666,22 +679,86 @@ class QwenSessionCdpModeTest {
     }
 
     @Test
-    void scheduledSlotIsReleasedForANewAccountSession() throws Exception {
+    void scheduledSlotsAreReleasedForANewAccountSession() throws Exception {
         Config config = Mockito.mock(Config.class);
         CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
         CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
         when(cdpBootstrap.executor()).thenReturn(cdpQwen);
         when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)).thenReturn(true);
+        when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_OMNI_FLASH)).thenReturn(true);
         when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
                 .thenReturn("Write-Output \"USER_MSG: ok\"");
         QwenSession session = new QwenSession(config, cdpBootstrap);
         session.setNextGenerationNumber(16);
         session.getValidResponse("a");
-        session.setNextGenerationNumber(1);
+        session.setNextGenerationNumber(31);
         session.getValidResponse("b");
-        session.setNextGenerationNumber(16);
+        session.setNextGenerationNumber(1);
         session.getValidResponse("c");
+        session.setNextGenerationNumber(16);
+        session.getValidResponse("d");
+        session.setNextGenerationNumber(31);
+        session.getValidResponse("e");
         org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(2))
                 .ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX);
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(2))
+                .ensureModel(QwenSelectors.MODEL_NAME_QWEN38_OMNI_FLASH);
+    }
+
+    @Test
+    void scheduledTier3ModelSwitchHappensExactlyAtGenerationThirtyOne() throws Exception {
+        Config config = Mockito.mock(Config.class);
+        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
+        CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
+        when(cdpBootstrap.executor()).thenReturn(cdpQwen);
+        when(cdpQwen.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_OMNI_FLASH)).thenReturn(true);
+        when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
+                .thenReturn("Write-Output \"USER_MSG: ok\"");
+        QwenSession session = new QwenSession(config, cdpBootstrap);
+        session.setNextGenerationNumber(31);
+        session.getValidResponse("task");
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(cdpQwen);
+        order.verify(cdpQwen).ensureModel(QwenSelectors.MODEL_NAME_QWEN38_OMNI_FLASH);
+        order.verify(cdpQwen).sendMessage("task");
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.times(1))
+                .ensureModel(QwenSelectors.MODEL_NAME_QWEN38_OMNI_FLASH);
+    }
+
+    @Test
+    void getValidResponseThrowsAllModelsExhaustedWhenAlreadyOnTier3Model() throws Exception {
+        Config config = Mockito.mock(Config.class);
+        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
+        CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
+        when(cdpBootstrap.executor()).thenReturn(cdpQwen);
+        when(cdpQwen.readCurrentModel()).thenReturn(QwenSelectors.MODEL_NAME_QWEN38_OMNI_FLASH);
+        when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
+                .thenThrow(new QuotaExceededException("Qwen quota banner detected"));
+        QwenSession session = new QwenSession(config, cdpBootstrap);
+        com.freemaf.agent.cdp.AllModelsExhaustedException ex = org.junit.jupiter.api.Assertions.assertThrows(
+                com.freemaf.agent.cdp.AllModelsExhaustedException.class,
+                () -> session.getValidResponse("task"));
+        org.mockito.Mockito.verify(cdpBootstrap, org.mockito.Mockito.times(1)).alignPhase(false, 45);
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.never()).ensureModel(org.mockito.ArgumentMatchers.anyString());
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.never()).editResendLastUserMessage();
+    }
+
+    @Test
+    void getValidResponseExtensionQuotaBannerOnTier3IsTerminal() throws Exception {
+        Config config = Mockito.mock(Config.class);
+        CdpBootstrap cdpBootstrap = Mockito.mock(CdpBootstrap.class);
+        CdpQwen cdpQwen = Mockito.mock(CdpQwen.class);
+        when(cdpBootstrap.executor()).thenReturn(cdpQwen);
+        when(cdpQwen.isGenerationInFlight()).thenReturn(true);
+        when(cdpQwen.readCurrentModel()).thenReturn(QwenSelectors.MODEL_NAME_QWEN38_OMNI_FLASH);
+        when(cdpQwen.waitForResponse(org.mockito.ArgumentMatchers.anyLong()))
+                .thenThrow(new java.util.concurrent.TimeoutException("first"))
+                .thenThrow(new QuotaExceededException("banner in extension"));
+        QwenSession session = new QwenSession(config, cdpBootstrap);
+        com.freemaf.agent.cdp.AllModelsExhaustedException ex = org.junit.jupiter.api.Assertions.assertThrows(
+                com.freemaf.agent.cdp.AllModelsExhaustedException.class,
+                () -> session.getValidResponse("task"));
+        org.mockito.Mockito.verify(cdpBootstrap, org.mockito.Mockito.times(1)).alignPhase(false, 45);
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.never()).ensureModel(org.mockito.ArgumentMatchers.anyString());
+        org.mockito.Mockito.verify(cdpQwen, org.mockito.Mockito.never()).editResendLastUserMessage();
     }
 }

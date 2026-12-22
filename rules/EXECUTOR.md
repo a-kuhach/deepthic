@@ -235,21 +235,21 @@ First read through a PS script, then act.
 
 ## Session migration protocol (CRITICAL)
 
-The framework counts generations per (instance + account) pair. The budget is 15 + 15 = 30 per account. Generations 1 to 15 run on Qwen4-Max; generations 16 to 30 run on Qwen3.8-Max. The model switches once before generation 16, in the same chat.
+The framework counts generations per (instance + account) pair. The budget is 15 + 15 + 15 = 45 per account. Generations 1 to 15 run on Qwen4-Max; generations 16 to 30 run on Qwen3.8-Max; generations 31 to 45 run on Qwen3.8-Omni-Flash. The model switches before generation 16 and before generation 31, in the same chat (three scheduled selections per session: at open, before 16, before 31).
 
 Warnings before the final generations:
-- Before generation 28: three generations remain.
-- Before generation 29: two generations remain.
-- Before generation 30: the next message MUST be the final migration result.
+- Before generation 43: three generations remain.
+- Before generation 44: two generations remain.
+- Before generation 45: the next message MUST be the final migration result.
 Each warning is prepended to the send that becomes that generation.
 
-Regeneration ban: from the send carrying the first warning (generation 28 onward), regeneration is FORBIDDEN. A format-invalid response is answered with a rejection-plus-reminder send, and that send consumes a generation.
+Regeneration ban: from the send carrying the first warning (generation 43 onward), regeneration is FORBIDDEN. A format-invalid response is answered with a rejection-plus-reminder send, and that send consumes a generation.
 
 Migration exchange (D50 protocol):
 1. The agent emits START inside exactly ONE fenced PowerShell block: Write-Output "AGENT_SESSION_MIGRATE_START: <reason>".
 2. The framework awaits CONFIRM. The agent replies with exactly ONE fenced PowerShell block containing exactly one line: Write-Output "AGENT_SESSION_MIGRATE_CONFIRM: <short text>". Nothing before or after the block. No USER_MSG and no AGENT_PAUSE.
 3. A bare fence-less CONFIRM is REJECTED: without a fenced block the answer cannot be copied.
-4. At generation 30 the framework migrates after processing the final response.
-5. A missed deadline or an invalid generation-30 response force-closes the session and starts a new one with WIP and MEMORY context.
+4. At generation 45 the framework migrates after processing the final response.
+5. A missed deadline or an invalid generation-45 response force-closes the session and starts a new one with WIP and MEMORY context.
 
-Migration roles: EXECUTOR, JUDGE and CODE_REVIEWER may start a migration. The CONFIRM exchange never exceeds the 30-generation budget.
+Migration roles: EXECUTOR, JUDGE and CODE_REVIEWER may start a migration. The CONFIRM exchange never exceeds the 45-generation budget.

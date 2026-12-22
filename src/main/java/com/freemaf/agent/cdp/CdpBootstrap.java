@@ -845,8 +845,10 @@ public final class CdpBootstrap {
      * left is never touched: step 2.4.7 preserves its accounting across migration and restart.
      */
     // DECISION D59 [j06:S2-CHUNK2-2.4.1-20261218_062325]: closedAtMs is written when the counter of
-    //   EITHER instance reaches 30, because one account shares both model quotas. When a cooled-down
-    //   account is adopted, BOTH its counters and its closedAtMs reset, restarting its 24 h period.
+    //   EITHER instance reaches the 45-generation budget, because one account shares all three
+    //   model-tier quotas. When a cooled-down account is adopted, BOTH its counters and its
+    //   closedAtMs reset, restarting its 24 h period.
+    //   S7 [j15:S7-7.1-OPEN-20261221_195123, j14:A14-DEFAULTS-ACCEPTED-20261221]: budget 45, three tiers.
     public synchronized void resetAccountQuota(String nickname) {
         if (activePool == null || nickname == null || nickname.isEmpty()) return;
         activePool.setExecutorGenerations(nickname, 0);
@@ -1061,7 +1063,9 @@ public final class CdpBootstrap {
      * Increment on a successful send or regeneration click, never on receive (D25, R2-B).
      * The key is resolved from the LIVE account because reconcileIdentity renames it (R2-A).
      * D59 (user-confirmed O1): closedAtMs is written when the counter of EITHER instance reaches
-     * TOTAL_BUDGET, because the account quota is shared by both models of that account.
+     * TOTAL_BUDGET (45), because the account quota is shared by all three model tiers of that account.
+     * DECISION D73 restated at 45 [j15:S7-7.1-OPEN-20261221_195123, j13:S6-6.3.3-CLOSURE]:
+     *   closedAtMs is written at 45 (and on tier-3 quota-banner alignment to 45).
      */
     public int recordGeneration(boolean reviewer) {
         if (activePool == null || activePool.isEmpty()) return 0;
@@ -1069,9 +1073,11 @@ public final class CdpBootstrap {
         if (acc == null) return 0;
         int current = reviewer ? acc.reviewerGenerations() : acc.executorGenerations();
         // DECISION D77 [j13:S6-6.3.2-R3-APPROVAL] - the counter had no upper bound, so a bypassed gate let
-        //   it climb past 30 (C-run 2026-12-20/21: reviewer 31/32/33). Freeze at TOTAL_BUDGET: never lower a
-        //   stale above-budget counter, never raise it; the D75 gate is the primary stop, this is defense-in-depth.
-        //   Supersedes the S6 no-Java-edit wording (user approval 2026-12-21).
+        //   it climb past the budget (S6-era C-run 2026-12-20/21: reviewer 31/32/33). Freeze at
+        //   TOTAL_BUDGET: never lower a stale above-budget counter, never raise it; the D75 gate is the
+        //   primary stop, this is defense-in-depth. Supersedes the S6 no-Java-edit wording (approval 2026-12-21).
+        //   S7 restated at 45 [j15:S7-7.1-OPEN-20261221_195123, j13:S6-6.3.3-CLOSURE]: recordGeneration
+        //   freezes the counter at 45; the S6-era measurements above are historical, superseded-by-S7.
         int next = current >= GenerationBudget.TOTAL_BUDGET ? current : current + 1;
         if (next != current) {
             if (reviewer) {
@@ -1080,9 +1086,11 @@ public final class CdpBootstrap {
                 activePool.setExecutorGenerations(acc.nickname(), next);
             }
         }
-        // DECISION D73 [j13:S6-6.3.2-R2-APPROVAL] - closure was written only at exactly 30 and never on
-        //   quota-banner alignment, so an account could stay exhausted with closedAtMs=0 forever and block
-        //   rotation (C-run 2026-12-20: reviewerGenerations=32 with closedAtMs=0).
+        // DECISION D73 [j13:S6-6.3.2-R2-APPROVAL] - closure was written only at exactly the budget end
+        //   and never on quota-banner alignment, so an account could stay exhausted with closedAtMs=0
+        //   forever and block rotation (S6-era C-run 2026-12-20: reviewerGenerations=32, closedAtMs=0).
+        //   S7 restated at 45 [j15:S7-7.1-OPEN-20261221_195123, j13:S6-6.3.3-CLOSURE]: closedAtMs is
+        //   written at 45 and on alignment to 45; the S6-era measurement above is superseded-by-S7.
         if (next >= GenerationBudget.TOTAL_BUDGET && acc.closedAtMs() == 0L) {
             activePool.setClosedAt(acc.nickname(), System.currentTimeMillis());
             AppLogger.info("CdpBootstrap.recordGeneration: account " + acc.nickname()
@@ -1091,7 +1099,10 @@ public final class CdpBootstrap {
         return next;
     }
 
-    /** R2-E banner alignment: raise the counter to the phase end, never decrease it. */
+    /**
+     * R2-E banner alignment: raise the counter to the current tier end, never decrease it.
+     * S7 [j15:S7-7.1-OPEN-20261221_195123, j13:S6-6.3.3-CLOSURE]: writes closedAtMs at 45 (D73).
+     */
     public void alignPhase(boolean reviewer, int phaseEnd) {
         if (activePool == null || activePool.isEmpty()) return;
         QwenProfilePool.QwenAccount acc = reviewer ? activePool.reviewerAccount() : activePool.current();

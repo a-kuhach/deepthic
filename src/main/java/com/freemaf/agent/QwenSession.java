@@ -8,7 +8,7 @@ import com.freemaf.agent.cdp.CdpBootstrap;
 import com.freemaf.agent.cdp.CdpQwen;
 import com.freemaf.agent.cdp.CdpAttachException;
 import com.freemaf.agent.cdp.QuotaExceededException;
-import com.freemaf.agent.cdp.BothModelsExhaustedException;
+import com.freemaf.agent.cdp.AllModelsExhaustedException;
 import com.freemaf.agent.cdp.QwenSelectors;
 import com.freemaf.agent.GenerationBudget;
 
@@ -46,10 +46,12 @@ public final class QwenSession {
     private volatile boolean useReviewer = false;
     private volatile boolean regenerationForbidden = false;
     private volatile int nextGenerationNumber = 1;
-    // DECISION D29 + D30 [j01] and R2-F [j06:S2-CHUNK2-PLAN-ISSUED-20261218]: exactly TWO model
-    //   selections per account session - at open and before generation 16. A quota-driven switch
-    //   consumes the same scheduled slot, so no third selection occurs. No per-generation re-check.
-    private volatile boolean scheduledModelSlotUsed = false;
+    // DECISION D29 + D30 [j01], R2-F [j06:S2-CHUNK2-PLAN-ISSUED-20261218] and S7 [j15:S7-7.1-OPEN]:
+    //   exactly THREE scheduled model selections per account session - at open (tier 1), before
+    //   generation 16 (tier 2) and before generation 31 (tier 3). A quota-driven switch consumes
+    //   the corresponding slot. No per-generation re-check.
+    private volatile boolean tier2SlotConsumed = false;
+    private volatile boolean tier3SlotConsumed = false;
     private volatile long lastSendTimeMs = 0L;
     private volatile SpeedMode speedMode = SpeedMode.INSTANT;
 
@@ -80,16 +82,28 @@ public final class QwenSession {
      */
     public void setNextGenerationNumber(int value) {
         this.nextGenerationNumber = value;
-        if (value <= 1) this.scheduledModelSlotUsed = false;
+        if (value <= 1) { this.tier2SlotConsumed = false; this.tier3SlotConsumed = false; }
+    }
+
+    /** S7 [j15:S7-7.1-OPEN]: map the currently selected model to its tier number (1, 2 or 3). */
+    private static int modelTier(String model) {
+        if (QwenSelectors.MODEL_NAME_QWEN4_MAX.equals(model)) return 1;
+        if (QwenSelectors.MODEL_NAME_QWEN38_MAX.equals(model)) return 2;
+        if (QwenSelectors.MODEL_NAME_QWEN38_OMNI_FLASH.equals(model)) return 3;
+        return 0;
     }
 
     /**
-     * Step 2.4.3 / R2-E: the phase end for a quota banner. The model actually in use is authoritative
-     * because the site quota can be exhausted below the framework counter (R5). An unreadable model
-     * falls back to the counter phase. GenerationBudget guarantees the value never decreases.
+     * Step 2.4.3 / R2-E / S7 three-tier [j15:S7-7.1-OPEN]: the phase end for a quota banner.
+     * The model actually in use is authoritative because the site quota can be exhausted below
+     * the framework counter (R5). An unreadable model falls back to the counter phase.
+     * GenerationBudget guarantees the value never decreases.
      */
     private int quotaPhaseEnd(String model, int counter) {
-        if (QwenSelectors.MODEL_NAME_QWEN38_MAX.equals(model)) return GenerationBudget.TOTAL_BUDGET;
+        int tier = modelTier(model);
+        if (tier == 1) return GenerationBudget.PHASE_BUDGET;
+        if (tier == 2) return 2 * GenerationBudget.PHASE_BUDGET;
+        if (tier == 3) return GenerationBudget.TOTAL_BUDGET;
         return GenerationBudget.alignToPhaseEnd(counter);
     }
 
@@ -159,12 +173,13 @@ public final class QwenSession {
     
 // DECISIONS governing this method (journals under agent/project/wip/, catalog agent/project/WIP.md):
 //   D25 + D38 [j01]: the counter increments on SEND and on regeneration only, never on receive.
-//   R4 [j05:S2-2.3.3-CRUN-20261216_214735]: on a quota banner switch to Qwen3.8-Max and edit-resend
-//   the last own message; at most ONE fallback per call, then a named error, never a pause loop.
+//   R4 [j05:S2-2.3.3-CRUN-20261216_214735] + S7 [j15:S7-7.1-OPEN]: on a quota banner the chain is
+//   tier-1 -> tier-2 -> tier-3 -> TERMINAL; each switch edit-resends the last own message and
+//   consumes the corresponding scheduled slot; a tier-3 banner throws AllModelsExhaustedException.
 //   R5 [j05:S2-2.3R.6-CRUN2]: a banner below the framework budget still means model exhaustion,
 //   so alignPhase raises the counter to the phase end and never lowers it.
 //   D9 + user order [j05:S2-2.3R6-AMEND-20261217_085057]: ONE extension while still in flight.
-//   Double exhaustion [j05:S2-2.3R10-AMEND-20261217_201622] is TERMINAL, never an edit-send loop.
+//   All-models exhaustion [j05:S2-2.3R10-AMEND-20261217_201622 + j14:D-b] is TERMINAL, never a loop.
 public AgentResponse getValidResponse(String prompt, List<File> files) throws Exception {
 
 
@@ -188,7 +203,7 @@ public AgentResponse getValidResponse(String prompt, List<File> files) throws Ex
             int regenCount = 0;
 
             boolean firstSend = true;
-            boolean quotaFallbackUsed = false;
+            // S7 [j15:S7-7.1-OPEN]: the former single fallback flag is replaced by tier2SlotConsumed/tier3SlotConsumed.
             boolean extensionUsed = false;
             String accountNickname = cdpBootstrap.accountNickname(useReviewer);
 
@@ -221,14 +236,22 @@ public AgentResponse getValidResponse(String prompt, List<File> files) throws Ex
                 }
 
                 if (firstSend) {
-                    if (GenerationBudget.modelSelectionDue(nextGenerationNumber) && !scheduledModelSlotUsed) {
+                    if (nextGenerationNumber == GenerationBudget.MODEL_SWITCH_AT && !tier2SlotConsumed) {
                         if (!ex.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)) {
-                            throw new IllegalStateException("CDP: scheduled model switch to "
+                            throw new IllegalStateException("CDP: scheduled tier-2 model switch to "
                                     + QwenSelectors.MODEL_NAME_QWEN38_MAX + " failed before generation "
                                     + nextGenerationNumber);
                         }
-                        scheduledModelSlotUsed = true;
-                        AppLogger.info("QwenSession: scheduled model switch before generation " + nextGenerationNumber);
+                        tier2SlotConsumed = true;
+                        AppLogger.info("QwenSession: scheduled tier-2 model switch before generation " + nextGenerationNumber);
+                    } else if (nextGenerationNumber == GenerationBudget.TIER3_SWITCH_AT && !tier3SlotConsumed) {
+                        if (!ex.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_OMNI_FLASH)) {
+                            throw new IllegalStateException("CDP: scheduled tier-3 model switch to "
+                                    + QwenSelectors.MODEL_NAME_QWEN38_OMNI_FLASH + " failed before generation "
+                                    + nextGenerationNumber);
+                        }
+                        tier3SlotConsumed = true;
+                        AppLogger.info("QwenSession: scheduled tier-3 model switch before generation " + nextGenerationNumber);
                     }
 
                     applySpeedModeDelay();
@@ -248,6 +271,8 @@ String raw;
                     raw = ex.waitForResponse(AgentConstants.GENERATION_TIMEOUT_MS);
 
                 } catch (QuotaExceededException qe) {
+                    // S7 [j15:S7-7.1-OPEN]: three-tier quota chain - align, terminal at tier 3,
+                    // otherwise one step down the chain consuming the corresponding scheduled slot.
                     String __model0 = "";
                     try { __model0 = ex.readCurrentModel(); } catch (Exception ignored) { }
                     int __phaseEnd = quotaPhaseEnd(__model0, cdpBootstrap.generations(useReviewer));
@@ -255,23 +280,26 @@ String raw;
                     AppLogger.info("QwenSession: quota banner aligns the counter to " + __phaseEnd);
                     String __model = "";
                     try { __model = ex.readCurrentModel(); } catch (Exception ignored) { }
-                    if (QwenSelectors.MODEL_NAME_QWEN38_MAX.equals(__model)) {
-                        throw new BothModelsExhaustedException("CDP: quota banner while already on "
-                                + QwenSelectors.MODEL_NAME_QWEN38_MAX + "; account exhausted on both models",
+                    int __tier = modelTier(__model);
+                    if (__tier == 0) {
+                        if (tier3SlotConsumed) { __tier = 3; }
+                        else if (tier2SlotConsumed) { __tier = 2; }
+                        else { __tier = 1; }
+                    }
+                    if (__tier >= 3) {
+                        throw new AllModelsExhaustedException("CDP: quota banner while already on tier-3 model "
+                                + QwenSelectors.MODEL_NAME_QWEN38_OMNI_FLASH + "; account exhausted on all models",
                                 accountNickname, qe);
                     }
-                    if (quotaFallbackUsed) {
-                        throw new BothModelsExhaustedException("CDP: Qwen quota banner persists after the "
-                                + QwenSelectors.MODEL_NAME_QWEN38_MAX + " fallback; " + qe.getMessage(), accountNickname, qe);
-                    }
-                    quotaFallbackUsed = true;
+                    String __nextModel = (__tier <= 1) ? QwenSelectors.MODEL_NAME_QWEN38_MAX
+                            : QwenSelectors.MODEL_NAME_QWEN38_OMNI_FLASH;
                     AppLogger.warn("CDP quota fallback: " + qe.getMessage() + "; switching to "
-                            + QwenSelectors.MODEL_NAME_QWEN38_MAX + " and edit-resending the last user message");
-                    if (!ex.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)) {
-                        throw new BothModelsExhaustedException("CDP quota fallback: model switch to "
-                                + QwenSelectors.MODEL_NAME_QWEN38_MAX + " failed", accountNickname, qe);
+                            + __nextModel + " and edit-resending the last user message");
+                    if (!ex.ensureModel(__nextModel)) {
+                        throw new AllModelsExhaustedException("CDP quota fallback: model switch to "
+                                + __nextModel + " failed", accountNickname, qe);
                     }
-                    scheduledModelSlotUsed = true;
+                    if (__tier <= 1) { tier2SlotConsumed = true; } else { tier3SlotConsumed = true; }
                     ex.editResendLastUserMessage();
                     continue;
                 } catch (java.util.concurrent.TimeoutException te) {
@@ -282,6 +310,7 @@ String raw;
                         try {
                             raw = ex.waitForResponse(AgentConstants.GENERATION_TIMEOUT_MS);
                         } catch (QuotaExceededException qe2) {
+                            // S7 [j15:S7-7.1-OPEN]: PARITY with the main catch - identical three-tier chain.
                             String __modelE = "";
                             try { __modelE = ex.readCurrentModel(); } catch (Exception ignored) { }
                             int __phaseEndE = quotaPhaseEnd(__modelE, cdpBootstrap.generations(useReviewer));
@@ -289,23 +318,26 @@ String raw;
                             AppLogger.info("QwenSession: quota banner (extension) aligns the counter to " + __phaseEndE);
                             String __model = "";
                             try { __model = ex.readCurrentModel(); } catch (Exception ignored) { }
-                            if (QwenSelectors.MODEL_NAME_QWEN38_MAX.equals(__model)) {
-                                throw new BothModelsExhaustedException("CDP: quota banner while already on "
-                                        + QwenSelectors.MODEL_NAME_QWEN38_MAX + "; account exhausted on both models",
+                            int __tier = modelTier(__model);
+                            if (__tier == 0) {
+                                if (tier3SlotConsumed) { __tier = 3; }
+                                else if (tier2SlotConsumed) { __tier = 2; }
+                                else { __tier = 1; }
+                            }
+                            if (__tier >= 3) {
+                                throw new AllModelsExhaustedException("CDP: quota banner while already on tier-3 model "
+                                        + QwenSelectors.MODEL_NAME_QWEN38_OMNI_FLASH + "; account exhausted on all models",
                                         accountNickname, qe2);
                             }
-                            if (quotaFallbackUsed) {
-                        throw new BothModelsExhaustedException("CDP: Qwen quota banner persists after the "
-                                        + QwenSelectors.MODEL_NAME_QWEN38_MAX + " fallback; " + qe2.getMessage(), accountNickname, qe2);
-                            }
-                            quotaFallbackUsed = true;
+                            String __nextModel = (__tier <= 1) ? QwenSelectors.MODEL_NAME_QWEN38_MAX
+                                    : QwenSelectors.MODEL_NAME_QWEN38_OMNI_FLASH;
                             AppLogger.warn("CDP quota fallback (extension): " + qe2.getMessage() + "; switching to "
-                                    + QwenSelectors.MODEL_NAME_QWEN38_MAX + " and edit-resending the last user message");
-                            if (!ex.ensureModel(QwenSelectors.MODEL_NAME_QWEN38_MAX)) {
-                        throw new BothModelsExhaustedException("CDP quota fallback: model switch to "
-                                        + QwenSelectors.MODEL_NAME_QWEN38_MAX + " failed", accountNickname, qe2);
+                                    + __nextModel + " and edit-resending the last user message");
+                            if (!ex.ensureModel(__nextModel)) {
+                                throw new AllModelsExhaustedException("CDP quota fallback: model switch to "
+                                        + __nextModel + " failed", accountNickname, qe2);
                             }
-                            scheduledModelSlotUsed = true;
+                            if (__tier <= 1) { tier2SlotConsumed = true; } else { tier3SlotConsumed = true; }
                             ex.editResendLastUserMessage();
                             continue;
                         } catch (java.util.concurrent.TimeoutException te2) {

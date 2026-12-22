@@ -4,7 +4,7 @@ package com.freemaf.agent;
 
 
 import com.freemaf.agent.winapi.WinApiService;
-import com.freemaf.agent.cdp.BothModelsExhaustedException;
+import com.freemaf.agent.cdp.AllModelsExhaustedException;
 
 import javax.swing.SwingUtilities;
 
@@ -26,9 +26,11 @@ import java.util.List;
 
 // DECISIONS D25 + D38 [j01], D50 [j02] and the 2.3R10 amendment govern this engine:
 //   D25 + D38: the generation counter increments on SEND and on regeneration, never on receive.
-//   D50: the START/CONFIRM migration markers travel inside the single PS block, bounded to budget 30.
-//   Double model exhaustion is TERMINAL [j05:S2-2.3R10-AMEND-20261217_201622]; the named exception
-//   routes to the one-new-profile recovery and never loops edit-resend.
+    //   D50: the START/CONFIRM migration markers travel inside the single PS block, bounded to budget 45.
+    //   All-models exhaustion (three tiers) is TERMINAL [j05:S2-2.3R10-AMEND-20261217_201622]; the named
+    //   exception routes to the one-new-profile recovery and never loops edit-resend.
+    //   S7 [j15:S7-7.1-OPEN-20261221_195123, j14:A14-DEFAULTS-ACCEPTED-20261221]: the per-account budget
+    //   is 45 (three model tiers); this supersedes the closed-epic two-tier budget prose.
 //   Pre-start cancels and service-stall retries are quota-neutral (planner rules R7 and R8 of the
 //   S2 chunk-1 plan). The budget-aware wrap and the pending user message are preserved contracts.
 //   The old 100-message engine stays frozen until the S5.4 config cleanup.
@@ -344,9 +346,11 @@ public final class AutomationLoop implements Runnable {
 
 
     /**
-     * Step 2.4.4 (R2-G): warnings precede the sends that become generations 28, 29 and 30 of the
+     * Step 2.4.4 (R2-G): warnings precede the sends that become generations 43, 44 and 45 of the
      * ACTIVE instance account. The marker is per generation, so all three warnings can fire in one
      * session; delivery-only idempotency is kept through applyMigrationWarningDelivery.
+     * DECISION D76 restated at 45 [j15:S7-7.1-OPEN-20261221_195123, j13:S6-6.3.3-CLOSURE]:
+     *   warningFor returns FINAL only at exactly 45 and NONE above; the schedule is 43/44/45.
      */
     String injectMigrationWarningIfNeeded(String prompt) {
         warningPrependPending = false;
@@ -526,7 +530,7 @@ public final class AutomationLoop implements Runnable {
         return sb.toString();
     }
 
-    /** The three ASCII warning texts of the 28 / 29 / 30 schedule (D7, D43, D48). */
+    /** The three ASCII warning texts of the 43 / 44 / 45 schedule (D7, D43, D48; S7 budget 45). */
     static String migrationWarningText(GenerationBudget.Warning warning) {
         if (warning == GenerationBudget.Warning.THREE_LEFT) {
             return "MIGRATION WARNING: 3 generations remain on this account."
@@ -583,7 +587,7 @@ public final class AutomationLoop implements Runnable {
 
 
     /**
-     * AUD-54 delivery-only idempotency, re-derived for the 28/29/30 schedule: the marker advances
+     * AUD-54 delivery-only idempotency, re-derived for the 43/44/45 schedule: the marker advances
      * ONLY when the turn that actually prepended a warning was delivered. A throw skips this call,
      * leaving the marker unchanged so the next iteration re-prepends the same warning.
      */
@@ -654,16 +658,22 @@ public final class AutomationLoop implements Runnable {
         performSessionMigration(null);
     }
 
-    // DECISION D68 [j13:S6-6.3.2-DEVIATION] - the 30-generation hard deadline had no pre-send gate:
+    // DECISION D68 [j13:S6-6.3.2-DEVIATION] - the generation hard deadline had no pre-send gate:
     //   force-close was reachable only from the CONFIRM nag, the migration-zone rejection and the
-    //   CONFIRM branch, so normal answers kept sending past 30 (measured generations 31 and 32).
+    //   CONFIRM branch, so normal answers kept sending past the budget (S6-era measurements at the
+    //   old two-tier budget: generations 31 and 32).
     //   Supersedes the S6 no-Java-edit wording (user approval 2026-12-20).
     // DECISION D75 [j13:S6-6.3.2-R3-APPROVAL] - the D68 gate read the counter of the PREVIOUS
     //   activeReviewerRole, but the sending instance is chosen later by the pendingReviewerRole
     //   switch, so an executor-to-reviewer turn checked the executor budget and let an exhausted
-    //   reviewer send past 30 (C-run 2026-12-21: reviewer generations 31/32/33). The gate now reads
-    //   the counter of the instance that WILL send and promotes the pending role before dispatch so
-    //   the force-close targets the reviewer. Supersedes the S6 no-Java-edit wording (approval 2026-12-21).
+    //   reviewer send past the budget (S6-era C-run 2026-12-21: reviewer generations 31/32/33).
+    //   The gate now reads the counter of the instance that WILL send and promotes the pending role
+    //   before dispatch so the force-close targets the reviewer. Supersedes the S6 no-Java-edit
+    //   wording (approval 2026-12-21).
+    // S7 RESTATEMENT [j15:S7-7.1-OPEN-20261221_195123, j13:S6-6.3.3-CLOSURE,
+    //   j14:A14-DEFAULTS-ACCEPTED-20261221]: the budget is 45 (three tiers). D68: this pre-send gate
+    //   blocks generation 46 and above. D75: it evaluates the counter of the instance that WILL send
+    //   against 45. The S6-era measurements above are historical and superseded-by-S7.
     /** Returns true when the budget is exhausted and the caller must skip this send. */
     boolean forceCloseIfBudgetExhausted() {
         boolean reviewerSend = activeReviewerRole != null || pendingReviewerRole != null;
@@ -745,18 +755,20 @@ public final class AutomationLoop implements Runnable {
     }
 
     /**
-     * Terminal both-models-exhausted handling (step 2.3R10.1), extracted as a package-private
+     * Terminal all-models-exhausted handling (step 2.3R10.1), extracted as a package-private
      * seam so the pause contract is unit-testable without driving the whole run loop. Sets
      * PAUSED, names the exhausted account and the one-profile login route, re-queues nothing.
+     * S7 [j15:S7-7.1-OPEN-20261221_195123]: the terminal covers all three tiers (Qwen4-Max,
+     * Qwen3.8-Max, Qwen3.8-Omni-Flash); a tier-3 banner is terminal with no edit-resend.
      */
-    void handleBothModelsExhausted(BothModelsExhaustedException bme) {
+    void handleAllModelsExhausted(AllModelsExhaustedException ame) {
         awaitingNewProfile = true;
-        AppLogger.warn("CDP both models exhausted: " + bme.getMessage());
+        AppLogger.warn("CDP all models exhausted: " + ame.getMessage());
         paused = true;
         statusMarker.setState(StatusMarker.State.PAUSED);
-        String nick = bme.nickname();
+        String nick = ame.nickname();
         String who = nick.isEmpty() ? "current account" : "account " + nick;
-        chatConsole.appendSystem("All Qwen models exhausted on " + who + ": " + bme.getMessage());
+        chatConsole.appendSystem("All Qwen models exhausted on " + who + ": " + ame.getMessage());
         chatConsole.appendSystem("Add one new Qwen account (one-profile login) to continue; "
                 + "no further messages are sent until then.");
     }
@@ -1620,8 +1632,8 @@ public final class AutomationLoop implements Runnable {
 
 
 
-                } catch (BothModelsExhaustedException bme) {
-                    handleBothModelsExhausted(bme);
+                } catch (AllModelsExhaustedException ame) {
+                    handleAllModelsExhausted(ame);
                     continue;
                 } catch (MigrationZoneRejectedException mz) {
                     handleMigrationZoneRejected(mz);

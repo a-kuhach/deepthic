@@ -824,6 +824,18 @@ int afterInsertLen = afterInsertText.length();
             return false;
         }
         String optionRect = waitStableRect(optionRectExpr(target), PICKER_OPEN_CAP_MS);
+        // DECISION S7 [j15:S7-7.6-PROBE] - the tier-3 model lives in a secondary list that the
+        //   main picker does not render. When the target row is absent, activate the structural
+        //   expander (div.wms-more-entry) via a trusted click and re-resolve the row. The expander
+        //   label is localized, so only the structural class token is used; expansion is conditional
+        //   on row absence, never per generation. Supersedes the closed-epic two-model picker path.
+        if (optionRect.isEmpty()) {
+            String expanderRect = waitStableRect(expanderRectExpr(), PICKER_OPEN_CAP_MS);
+            if (!expanderRect.isEmpty() && trustedClickAt(expanderRect)) {
+                waitOptions(true, PICKER_OPEN_CAP_MS);
+                optionRect = waitStableRect(optionRectExpr(target), PICKER_OPEN_CAP_MS);
+            }
+        }
         if (optionRect.isEmpty()) {
             AppLogger.warn("ensureModel: option not present: " + target);
             dismissPicker();
@@ -860,6 +872,13 @@ int afterInsertLen = afterInsertText.length();
                 + "if(r.width===0||r.height===0)continue;"
                 + "return JSON.stringify({x:r.left+r.width/2,y:r.top+r.height/2});}"
                 + "return \"\";})()";
+    }
+
+    private String expanderRectExpr() {
+        return "(function(){var e=document.querySelector(\"" + escapeJs(QwenSelectors.MODEL_SUBMENU_EXPANDER) + "\");"
+                + "if(!e)return \"\";var r=e.getBoundingClientRect();"
+                + "if(r.width===0||r.height===0)return \"\";"
+                + "return JSON.stringify({x:r.left+r.width/2,y:r.top+r.height/2});})()";
     }
 
     private String composerRectExpr() {

@@ -21,9 +21,9 @@ The active transport is the in-house CDP (Chrome DevTools Protocol) client built
 
 - The framework manages a pool of Chrome profiles keyed by account nickname (div.user-menu-btn-text). Profile folders (profile-NN) are created by the framework; the user never creates them manually.
 - Add-account flow: a temporary Chrome instance on port 9303 opens Qwen Chat with a fresh empty profile and waits up to 5 minutes for manual login. Login success is detected by the presence of div.user-content. A newly added account is inserted as the next pool entry and stays there.
-- Rotation is sequential. Each account has a budget of 15 + 15 = 30 generations: 15 generations on Qwen4-Max, then the model is switched to Qwen3.8-Max before generation 16 (exactly two model selections per session), then 15 more.
-- Warnings are prepended before generations 28, 29 and 30. From the first warning send, regeneration is forbidden.
-- When an account reaches generation 30 the framework stores a closure timestamp. The cooldown is exactly 24 hours from that stored timestamp. During the pause the status area shows a countdown, and the add-account button is available only during the pause.
+- Rotation is sequential. Each account has a budget of 15 + 15 + 15 = 45 generations: 15 generations on Qwen4-Max, 15 on Qwen3.8-Max (switch before generation 16), then 15 on Qwen3.8-Omni-Flash (switch before generation 31) - exactly three model selections per session.
+- Warnings are prepended before generations 43, 44 and 45. From the first warning send, regeneration is forbidden.
+- When an account reaches generation 45 the framework stores a closure timestamp. The cooldown is exactly 24 hours from that stored timestamp. During the pause the status area shows a countdown, and the add-account button is available only during the pause.
 
 ## Budgets
 
