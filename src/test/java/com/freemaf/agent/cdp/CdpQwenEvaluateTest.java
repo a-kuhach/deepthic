@@ -118,10 +118,11 @@ class CdpQwenEvaluateTest {
         when(tab.send(eq("Runtime.evaluate"), any())).thenReturn(resp);
         assertEquals("", dsWithTab(tab).readNickname());
     }
-    private record ModelFixture(String initial, String target, int picksRequired) {}
+    private record ModelFixture(String initial, String target, int picksRequired, boolean submenu) {}
 
     private record ModelProbe(java.util.concurrent.atomic.AtomicInteger optionClicks,
-                              java.util.concurrent.atomic.AtomicBoolean pickerOpen) {}
+                              java.util.concurrent.atomic.AtomicBoolean pickerOpen,
+                              java.util.concurrent.atomic.AtomicBoolean expanded) {}
 
     private static JsonNode strResp(String v) {
         com.fasterxml.jackson.databind.node.ObjectNode inner = M.createObjectNode();
@@ -144,8 +145,15 @@ class CdpQwenEvaluateTest {
             if (e.contains("sidebar-entry-fixed-list__item")) return strResp("2|3");
             if (e.contains("message-input-textarea")) return strResp("{\"x\":400,\"y\":600}");
             if (e.contains("wms-list__name-text")) {
-                if (e.contains("JSON.stringify")) return strResp("{\"x\":200,\"y\":300}");
+                if (e.contains("JSON.stringify")) {
+                    if (f.submenu() && !probe.expanded().get()) return strResp("");
+                    return strResp("{\"x\":200,\"y\":300}");
+                }
                 return strResp(f.target());
+            }
+            if (e.contains("wms-more-entry")) {
+                if (probe.pickerOpen().get()) return strResp("{\"x\":300,\"y\":400}");
+                return strResp("");
             }
             if (e.contains("role=option")) {
                 if (probe.pickerOpen().get()) return strResp("3");
@@ -165,16 +173,40 @@ class CdpQwenEvaluateTest {
             if ("mousePressed".equals(t) && x == 100.0) probe.pickerOpen().set(true);
             if ("mousePressed".equals(t) && x == 400.0) probe.pickerOpen().set(false);
             if ("mousePressed".equals(t) && x == 200.0) probe.optionClicks().incrementAndGet();
+            if ("mousePressed".equals(t) && x == 300.0) probe.expanded().set(true);
             return M.readTree("{}");
         });
         return tab;
     }
 
     @Test
+    void ensureModelExpandsSubmenuWhenRowAbsent() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger clicks = new java.util.concurrent.atomic.AtomicInteger();
+        ModelProbe probe = new ModelProbe(clicks, new java.util.concurrent.atomic.AtomicBoolean(false),
+                new java.util.concurrent.atomic.AtomicBoolean(false));
+        TabSession tab = modelTab(new ModelFixture("Qwen4-Max", "Qwen3.8-Omni-Flash", 1, true), probe);
+        assertTrue(dsWithTab(tab).ensureModel("Qwen3.8-Omni-Flash"));
+        assertEquals(1, clicks.get());
+        assertTrue(probe.expanded().get());
+        verify(tab, never()).send(eq("Input.dispatchKeyEvent"), any());
+    }
+
+    @Test
+    void ensureModelDoesNotExpandWhenRowPresent() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger clicks = new java.util.concurrent.atomic.AtomicInteger();
+        ModelProbe probe = new ModelProbe(clicks, new java.util.concurrent.atomic.AtomicBoolean(false),
+                new java.util.concurrent.atomic.AtomicBoolean(false));
+        TabSession tab = modelTab(new ModelFixture("Qwen3.7-Plus", "Qwen4-Max", 1, false), probe);
+        assertTrue(dsWithTab(tab).ensureModel("Qwen4-Max"));
+        assertEquals(1, clicks.get());
+        assertEquals(false, probe.expanded().get());
+    }
+
+    @Test
     void ensureModelSkipsWhenAlreadySelected() throws Exception {
         java.util.concurrent.atomic.AtomicInteger clicks = new java.util.concurrent.atomic.AtomicInteger();
-        ModelProbe probe = new ModelProbe(clicks, new java.util.concurrent.atomic.AtomicBoolean(false));
-        TabSession tab = modelTab(new ModelFixture("Qwen4-Max", "Qwen4-Max", 1), probe);
+        ModelProbe probe = new ModelProbe(clicks, new java.util.concurrent.atomic.AtomicBoolean(false), new java.util.concurrent.atomic.AtomicBoolean(false));
+        TabSession tab = modelTab(new ModelFixture("Qwen4-Max", "Qwen4-Max", 1, false), probe);
         assertTrue(dsWithTab(tab).ensureModel("Qwen4-Max"));
         assertEquals(0, clicks.get());
         verify(tab, times(1)).send(eq("Runtime.evaluate"), any());
@@ -184,8 +216,8 @@ class CdpQwenEvaluateTest {
     @Test
     void ensureModelSelectsWhenDifferentAndNeverDispatchesKeyEvents() throws Exception {
         java.util.concurrent.atomic.AtomicInteger clicks = new java.util.concurrent.atomic.AtomicInteger();
-        ModelProbe probe = new ModelProbe(clicks, new java.util.concurrent.atomic.AtomicBoolean(false));
-        TabSession tab = modelTab(new ModelFixture("Qwen3.7-Plus", "Qwen4-Max", 1), probe);
+        ModelProbe probe = new ModelProbe(clicks, new java.util.concurrent.atomic.AtomicBoolean(false), new java.util.concurrent.atomic.AtomicBoolean(false));
+        TabSession tab = modelTab(new ModelFixture("Qwen3.7-Plus", "Qwen4-Max", 1, false), probe);
         assertTrue(dsWithTab(tab).ensureModel("Qwen4-Max"));
         assertEquals(1, clicks.get());
         verify(tab, atLeastOnce()).send(eq("Input.dispatchMouseEvent"), any());
@@ -195,8 +227,8 @@ class CdpQwenEvaluateTest {
     @Test
     void ensureModelRepicksWhenFirstPickResets() throws Exception {
         java.util.concurrent.atomic.AtomicInteger clicks = new java.util.concurrent.atomic.AtomicInteger();
-        ModelProbe probe = new ModelProbe(clicks, new java.util.concurrent.atomic.AtomicBoolean(false));
-        TabSession tab = modelTab(new ModelFixture("Qwen3.7-Plus", "Qwen4-Max", 2), probe);
+        ModelProbe probe = new ModelProbe(clicks, new java.util.concurrent.atomic.AtomicBoolean(false), new java.util.concurrent.atomic.AtomicBoolean(false));
+        TabSession tab = modelTab(new ModelFixture("Qwen3.7-Plus", "Qwen4-Max", 2, false), probe);
         assertTrue(dsWithTab(tab).ensureModel("Qwen4-Max"));
         assertEquals(2, clicks.get(), "the reset first pick must be retried");
         verify(tab, never()).send(eq("Input.dispatchKeyEvent"), any());
