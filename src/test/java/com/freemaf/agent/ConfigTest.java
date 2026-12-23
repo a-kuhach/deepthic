@@ -85,12 +85,12 @@ class ConfigTest {
     }
 
     @Test
-    void contextPackMaxCharsDefaultIs60000() {
+    void contextPackMaxCharsDefaultIs90000() {
         Config config = new Config();
         String previous = String.valueOf(config.getInt("context.pack.max.chars", 0));
         try {
             config.set("context.pack.max.chars", Config.DEFAULTS.get("context.pack.max.chars"));
-            assertEquals(60000, config.getContextPackMaxChars());
+            assertEquals(90000, config.getContextPackMaxChars());
         } finally {
             config.set("context.pack.max.chars", previous);
         }
@@ -100,7 +100,7 @@ class ConfigTest {
     void contextPackMaxCharsRejectsLowValue() {
         Config config = new Config();
         config.set("context.pack.max.chars", "500");
-        assertEquals(60000, config.getContextPackMaxChars());
+        assertEquals(90000, config.getContextPackMaxChars());
     }
 
     @Test
@@ -127,7 +127,7 @@ class ConfigTest {
         config.set("timeout.generation_ms", "180000");
         try {
             config.migrate();
-            assertEquals("60000", config.get("context.pack.max.chars", ""));
+            assertEquals("90000", config.get("context.pack.max.chars", ""));
             assertEquals("50000", config.get("ps.output.limit_chars", ""));
             assertEquals("600000", config.get("timeout.generation_ms", ""));
         } finally {
@@ -149,10 +149,10 @@ class ConfigTest {
         config.set("timeout.generation_ms", "180000");
         try {
             config.migrate();
-            assertEquals("60000", config.get("context.pack.max.chars", ""));
+            assertEquals("90000", config.get("context.pack.max.chars", ""));
             config.set("context.pack.max.chars", "70000");
             config.migrate();
-            assertEquals("60000", config.get("context.pack.max.chars", ""));
+            assertEquals("90000", config.get("context.pack.max.chars", ""));
         } finally {
             config.set("context.pack.max.chars", prevCtx);
             config.set("ps.output.limit_chars", prevOut);
@@ -174,7 +174,7 @@ class ConfigTest {
         config.set("timeout.generation_ms", "180000");
         try {
             config.migrate();
-            assertEquals("60000", config.get("context.pack.max.chars", ""));
+            assertEquals("90000", config.get("context.pack.max.chars", ""));
             assertEquals("50000", config.get("ps.output.limit_chars", ""));
             assertEquals("600000", config.get("timeout.generation_ms", ""));
             assertNull(config.get("config.migrated.v8", null));

@@ -1,3 +1,4 @@
+
 package com.freemaf.agent;
 
 import java.io.IOException;
@@ -13,6 +14,8 @@ import java.util.List;
 //   D46 [j01]: the WIP compaction threshold is 50000 chars, so allocation is WIP-first to guarantee a
 //   threshold-sized WIP is delivered whole inside the context budget (planner rule R3-E of the S3 plan).
 //   Truncation keeps the tail and marks it explicitly; there is no silent loss.
+//   S10 [j20:S10-10.2]: durable-first packing order index -> MEMORY -> journal -> PLAN; per-file ceilings
+//   enforced; active journal resolved as max NN in agent/project/wip/; dependents never enumerated.
 public final class ContextPackager {
 
     static final int DEFAULT_MAX_CHARS = AgentConstants.CONTEXT_PACK_MAX_CHARS;
@@ -44,16 +47,39 @@ public final class ContextPackager {
         return readOrEmpty(projectDir.resolve("WIP.md")).length();
     }
 
+    /**
+     * Resolves the active journal: the file with the highest zero-padded NN prefix
+     * in agent/project/wip/. Returns null if the directory is missing or empty.
+     */
+    Path resolveActiveJournal() {
+        Path wipDir = projectDir.resolve("wip");
+        if (!Files.isDirectory(wipDir)) return null;
+        try {
+            return Files.list(wipDir)
+                    .filter(p -> Files.isRegularFile(p))
+                    .filter(p -> p.getFileName().toString().matches("\\d{2}-.*\\.md"))
+                    .max((a, b) -> a.getFileName().toString().compareTo(b.getFileName().toString()))
+                    .orElse(null);
+        } catch (IOException e) {
+            AppLogger.warn("ContextPackager: journal resolution failed: " + e.getMessage());
+            return null;
+        }
+    }
+
     public String buildContext() {
         return buildContext(DEFAULT_MAX_CHARS);
     }
 
     public String buildContext(int maxChars) {
         List<Path> existing = listExistingFiles();
+        Path activeJournal = resolveActiveJournal();
         int sepLen = System.lineSeparator().length();
+
+        // Header cost: existing files + journal if present
         int headerCost = 0;
         for (Path f : existing) headerCost += ("=== " + f.getFileName() + " ===").length() + sepLen;
-        int trailingCost = existing.size() * sepLen;
+        if (activeJournal != null) headerCost += ("=== " + activeJournal.getFileName() + " ===").length() + sepLen;
+        int trailingCost = (existing.size() + (activeJournal != null ? 1 : 0)) * sepLen;
         int initialBodyBudget = maxChars - headerCost - trailingCost;
         if (initialBodyBudget < 0) {
             AppLogger.warn("ContextPackager: cap=" + maxChars + " < headerCost=" + headerCost
@@ -63,62 +89,89 @@ public final class ContextPackager {
                 sb.append("=== ").append(f.getFileName()).append(" ===").append(System.lineSeparator());
                 sb.append(System.lineSeparator());
             }
+            if (activeJournal != null) {
+                sb.append("=== ").append(activeJournal.getFileName()).append(" ===").append(System.lineSeparator());
+                sb.append(System.lineSeparator());
+            }
             return sb.toString();
         }
 
         String memoryBody = "";
         String wipBody = "";
         String planBody = "";
+        String journalBody = "";
         for (Path f : existing) {
             String name = f.getFileName().toString();
             if ("MEMORY.md".equals(name)) memoryBody = readOrEmpty(f);
             else if ("WIP.md".equals(name)) wipBody = readOrEmpty(f);
             else if ("PLAN.md".equals(name)) planBody = readOrEmpty(f);
         }
+        if (activeJournal != null) journalBody = readOrEmpty(activeJournal);
+
         int memOrig = memoryBody.length();
         int wipOrig = wipBody.length();
         int planOrig = planBody.length();
+        int journalOrig = journalBody.length();
+
+        // Durable-first allocation: index -> MEMORY -> journal -> PLAN
+        // Per-file ceilings: index <= WIP_INDEX_MAX_CHARS, MEMORY <= MEMORY_MAX_CHARS,
+        // journal <= WIP_COMPACTION_THRESHOLD_CHARS
+        int indexCeiling = AgentConstants.WIP_INDEX_MAX_CHARS;
+        int memoryCeiling = AgentConstants.MEMORY_MAX_CHARS;
+        int journalCeiling = AgentConstants.WIP_COMPACTION_THRESHOLD_CHARS;
 
         int planMarkerReserve = planOrig > 0 ? planOmitMarker(planOrig, initialBodyBudget).length() : 0;
         int bodyBudget = initialBodyBudget - planMarkerReserve;
 
-        int wipMarkerReserve = truncationMarkerHead(wipOrig).length();
-        int wipKept = Math.min(wipOrig, Math.max(0, bodyBudget - wipMarkerReserve));
+        // 1. Index (WIP.md) - truncate with head marker if over ceiling
+        int wipKept = Math.min(wipOrig, Math.min(bodyBudget, indexCeiling));
         boolean wipTruncated = wipKept < wipOrig;
-        String wipKeptText = wipTruncated
-                ? truncationMarkerHead(wipOrig - wipKept) + wipBody.substring(wipOrig - wipKept)
-                : wipBody;
+        String wipKeptText = compactToCeiling(wipBody, wipKept);
         bodyBudget -= wipKeptText.length();
 
-        int memMarkerReserve = truncationMarkerHead(memOrig).length();
-        int memKept = Math.min(memOrig, Math.max(0, bodyBudget - memMarkerReserve));
+        // 2. MEMORY - truncate with head marker if over ceiling
+        int memKept = Math.min(memOrig, Math.min(bodyBudget, memoryCeiling));
         boolean memoryTruncated = memKept < memOrig;
-        String memKeptText = memoryTruncated
-                ? truncationMarkerHead(memOrig - memKept) + memoryBody.substring(memOrig - memKept)
-                : memoryBody;
+        String memKeptText = compactToCeiling(memoryBody, memKept);
         bodyBudget -= memKeptText.length();
 
+        // 3. Journal - truncate with head marker if over ceiling
+        int journalKept = Math.min(journalOrig, Math.min(bodyBudget, journalCeiling));
+        boolean journalTruncated = journalKept < journalOrig;
+        String journalKeptText = journalOrig > 0 ? compactToCeiling(journalBody, journalKept) : "";
+        bodyBudget -= journalKeptText.length();
+
+        // 4. PLAN - omit with marker if over remaining budget
         boolean planOmitted = planOrig > bodyBudget;
         String planKeptText = planOmitted ? planOmitMarker(planOrig, bodyBudget) : planBody;
 
         String sep = System.lineSeparator();
         StringBuilder sb = new StringBuilder();
+        // Durable-first output order: index -> MEMORY -> journal -> PLAN
         for (Path f : existing) {
             String name = f.getFileName().toString();
             sb.append("=== ").append(name).append(" ===").append(sep);
-            if ("MEMORY.md".equals(name)) sb.append(memKeptText);
-            else if ("WIP.md".equals(name)) sb.append(wipKeptText);
+            if ("WIP.md".equals(name)) sb.append(wipKeptText);
+            else if ("MEMORY.md".equals(name)) {
+                sb.append(memKeptText);
+                // Insert journal right after MEMORY (durable-first)
+                if (activeJournal != null) {
+                    sb.append(sep);
+                    sb.append("=== ").append(activeJournal.getFileName()).append(" ===").append(sep);
+                    sb.append(journalKeptText);
+                }
+            }
             else if ("PLAN.md".equals(name)) sb.append(planKeptText);
             sb.append(sep);
         }
-
-        if (memoryTruncated || wipTruncated || planOmitted) {
-            int totalOrig = memOrig + wipOrig + planOrig;
-            int totalKept = memKeptText.length() + wipKeptText.length() + planKeptText.length();
+        if (memoryTruncated || wipTruncated || journalTruncated || planOmitted) {
+            int totalOrig = memOrig + wipOrig + planOrig + journalOrig;
+            int totalKept = memKeptText.length() + wipKeptText.length() + planKeptText.length() + journalKeptText.length();
             StringBuilder warn = new StringBuilder();
             warn.append("ContextPackager: cap=").append(maxChars)
-                    .append(", MEMORY=").append(memOrig).append("->").append(memKeptText.length())
                     .append(", WIP=").append(wipOrig).append("->").append(wipKeptText.length())
+                    .append(", MEMORY=").append(memOrig).append("->").append(memKeptText.length())
+                    .append(", journal=").append(journalOrig).append("->").append(journalKeptText.length())
                     .append(", PLAN=").append(planOrig).append("->").append(planOmitted ? "OMITTED" : String.valueOf(planKeptText.length()))
                     .append(", total=").append(totalOrig).append("->").append(totalKept);
             if (memoryTruncated && memOrig > initialBodyBudget) warn.append(" (MEMORY alone over cap)");
@@ -127,6 +180,12 @@ public final class ContextPackager {
         }
 
         return sb.toString();
+    }
+
+    static String compactToCeiling(String content, int ceiling) {
+        if (content.length() <= ceiling) return content;
+        int dropped = content.length() - ceiling;
+        return truncationMarkerHead(dropped) + content.substring(dropped);
     }
 
     static String truncationMarkerHead(int dropped) {

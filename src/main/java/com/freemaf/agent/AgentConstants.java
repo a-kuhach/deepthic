@@ -16,9 +16,12 @@ public final class AgentConstants {
     //   single source for every coupled budget; SAFE_CAP and MAX_TOTAL both read it.
     public static final int QWEN_REQUEST_CAP_CHARS = 131_072;
     public static final int PROMPT_SAFE_CAP_CHARS = 120_000;
-    public static final int CONTEXT_PACK_MAX_CHARS = 60_000;
+    public static final int CONTEXT_PACK_MAX_CHARS = 90_000;
+    public static final int WIP_INDEX_MAX_CHARS = 10_000;
+    public static final int MEMORY_MAX_CHARS = 30_000;
+    public static final int MEMORY_DEPENDENT_MAX_CHARS = 30_000;
     public static final int PS_OUTPUT_LIMIT_CHARS = 50_000;
-    // DECISION D46 [j01]: WIP compaction threshold 50000 chars, and a WIP-size indicator travels
+    // DECISION D46 [j01]: WIP compaction threshold 50000 chars; S10 repurposes this as the per-journal ceiling., and a WIP-size indicator travels
     //   with EVERY message. The threshold must stay at or below CONTEXT_PACK_MAX_CHARS so a
     //   threshold-sized WIP is deliverable whole under the S3 WIP-first allocation.
     public static final int WIP_COMPACTION_THRESHOLD_CHARS = 50_000;

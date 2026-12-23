@@ -39,7 +39,10 @@ final class PromptBudgetInvariantsTest {
     void derivedBudgetTableMatchesD52AndD46() {
         assertEquals(131072, AgentConstants.QWEN_REQUEST_CAP_CHARS);
         assertEquals(120000, AgentConstants.PROMPT_SAFE_CAP_CHARS);
-        assertEquals(60000, AgentConstants.CONTEXT_PACK_MAX_CHARS);
+        assertEquals(90000, AgentConstants.CONTEXT_PACK_MAX_CHARS);
+        assertEquals(10000, AgentConstants.WIP_INDEX_MAX_CHARS);
+        assertEquals(30000, AgentConstants.MEMORY_MAX_CHARS);
+        assertEquals(30000, AgentConstants.MEMORY_DEPENDENT_MAX_CHARS);
         assertEquals(50000, AgentConstants.PS_OUTPUT_LIMIT_CHARS);
         assertEquals(50000, AgentConstants.WIP_COMPACTION_THRESHOLD_CHARS);
     }
@@ -57,8 +60,15 @@ final class PromptBudgetInvariantsTest {
     }
 
     @Test
-    void contextPlusStdoutFitsInsideSafeCap() {
-        assertTrue(AgentConstants.CONTEXT_PACK_MAX_CHARS + AgentConstants.PS_OUTPUT_LIMIT_CHARS <= AgentConstants.PROMPT_SAFE_CAP_CHARS);
+    void firstSendFitsInsideSafeCap() {
+        // DECISION [j17:A17-17] [j17:E7]: mixed prompt unreachable; first-send fixed 22317 + cap 90000 = 112317 <= 120000.
+        assertTrue(22317 + AgentConstants.CONTEXT_PACK_MAX_CHARS <= AgentConstants.PROMPT_SAFE_CAP_CHARS);
+    }
+
+    @Test
+    void followUpFitsInsideSafeCap() {
+        // DECISION [j17:A17-17] [j17:E7]: follow-up fixed 426 + stdout 50000 = 50426 <= 120000.
+        assertTrue(426 + AgentConstants.PS_OUTPUT_LIMIT_CHARS <= AgentConstants.PROMPT_SAFE_CAP_CHARS);
     }
 
     @Test

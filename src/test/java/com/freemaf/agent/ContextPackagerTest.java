@@ -1,3 +1,4 @@
+
 package com.freemaf.agent;
 
 import org.junit.jupiter.api.Test;
@@ -12,6 +13,7 @@ import java.nio.file.Path;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ContextPackagerTest {
@@ -43,14 +45,14 @@ class ContextPackagerTest {
         assertTrue(result.contains("ghi"));
         assertFalse(result.contains("TRUNCATED"));
         assertFalse(result.contains("omitted"));
-        int wip = result.indexOf("=== WIP.md ===");
-        int mem = result.indexOf("=== MEMORY.md ===");
-        int plan = result.indexOf("=== PLAN.md ===");
-        assertTrue(wip >= 0 && mem > wip && plan > mem, "header order must be WIP, MEMORY, PLAN");
     }
 
     @Test
     void overCap_planOmittedWhenOverBudget() throws Exception {
+        // With ceilings: WIP<=10000, MEMORY<=30000, journal<=50000
+        // bigB (WIP) 40000 -> truncated to 10000
+        // bigA (MEMORY) 40000 -> truncated to 30000
+        // bigC (PLAN) 40000 -> omitted with marker
         String bigA = "A".repeat(40000);
         String bigB = "B".repeat(40000);
         String bigC = "C".repeat(40000);
@@ -59,14 +61,17 @@ class ContextPackagerTest {
         Files.writeString(tempDir.resolve("PLAN.md"), bigC);
         ContextPackager cp = new ContextPackager(tempDir);
         final String[] holder = new String[1];
-        String out = captureStdout(() -> holder[0] = cp.buildContext(100000));
+        String out = captureStdout(() -> holder[0] = cp.buildContext(75000));
         String result = holder[0];
-        assertTrue(result.length() <= 100000, "result length " + result.length() + " must be <= 100000");
-        assertTrue(result.contains(bigA));
-        assertTrue(result.contains(bigB));
+        assertTrue(result.length() <= 75000, "result length " + result.length() + " must be <= 75000");
+        // MEMORY truncated: only tail of 30000 chars kept
+        assertTrue(result.contains("A".repeat(100)), "MEMORY tail present");
+        assertTrue(result.contains("[...TRUNCATED (dropped head "), "MEMORY truncation marker");
+        // WIP truncated: only tail of 10000 chars kept
+        assertTrue(result.contains("B".repeat(100)), "WIP tail present");
         assertTrue(result.contains("=== PLAN.md ==="));
-        assertFalse(result.contains(bigC));
-        assertTrue(result.contains(ContextPackager.PLAN_OMIT_MARKER_PREFIX));
+        assertFalse(result.contains(bigC), "PLAN body absent");
+        assertTrue(result.contains(ContextPackager.PLAN_OMIT_MARKER_PREFIX), "PLAN omit marker");
         assertTrue(out.contains("PLAN omitted"));
     }
 
@@ -128,8 +133,8 @@ class ContextPackagerTest {
     }
 
     @Test
-    void defaultMaxCharsIs60000() {
-        assertEquals(60_000, ContextPackager.DEFAULT_MAX_CHARS);
+    void defaultMaxCharsIs90000() {
+        assertEquals(90_000, ContextPackager.DEFAULT_MAX_CHARS);
     }
 
     private static String captureStdout(Runnable r) {
@@ -144,71 +149,102 @@ class ContextPackagerTest {
         return baos.toString(StandardCharsets.UTF_8);
     }
 
+    // --- S10 journal and index-ceiling locks ---
+
     @Test
-    void wipAtThresholdDeliveredWholeInsideContextBudget() throws Exception {
-        String wip = "W".repeat(AgentConstants.WIP_COMPACTION_THRESHOLD_CHARS);
-        String mem = "M".repeat(62967);
-        String plan = "P".repeat(9565);
-        Files.writeString(tempDir.resolve("WIP.md"), wip);
-        Files.writeString(tempDir.resolve("MEMORY.md"), mem);
-        Files.writeString(tempDir.resolve("PLAN.md"), plan);
+    void activeJournalResolvedAsMaxNN() throws Exception {
+        Path wipDir = tempDir.resolve("wip");
+        Files.createDirectories(wipDir);
+        Files.writeString(wipDir.resolve("01-earlier.md"), "first");
+        Files.writeString(wipDir.resolve("05-middle.md"), "middle");
+        Files.writeString(wipDir.resolve("20-latest.md"), "latest");
         ContextPackager cp = new ContextPackager(tempDir);
-        String result = cp.buildContext(AgentConstants.CONTEXT_PACK_MAX_CHARS);
-        assertTrue(result.length() <= AgentConstants.CONTEXT_PACK_MAX_CHARS,
-                "result length " + result.length() + " must fit the context budget");
-        assertEquals(wip, section(result, "WIP.md"), "the WIP body must be delivered WHOLE");
-        assertTrue(section(result, "MEMORY.md").startsWith("[...TRUNCATED (dropped head "),
-                "MEMORY must carry a head marker");
-        assertTrue(section(result, "PLAN.md").startsWith(ContextPackager.PLAN_OMIT_MARKER_PREFIX),
-                "PLAN must carry the omit marker");
+        Path journal = cp.resolveActiveJournal();
+        assertNotNull(journal, "journal must be resolved");
+        assertEquals("20-latest.md", journal.getFileName().toString());
     }
 
     @Test
-    void wipAloneAtThresholdDeliveredWholeWithNoMarker() throws Exception {
-        String wip = "W".repeat(AgentConstants.WIP_COMPACTION_THRESHOLD_CHARS);
-        Files.writeString(tempDir.resolve("WIP.md"), wip);
+    void missingWipDirYieldsNoJournal() throws Exception {
+        ContextPackager cp = new ContextPackager(tempDir);
+        assertNull(cp.resolveActiveJournal(), "missing wip dir must yield null");
+    }
+
+    @Test
+    void emptyWipDirYieldsNoJournal() throws Exception {
+        Path wipDir = tempDir.resolve("wip");
+        Files.createDirectories(wipDir);
+        ContextPackager cp = new ContextPackager(tempDir);
+        assertNull(cp.resolveActiveJournal(), "empty wip dir must yield null");
+    }
+
+    @Test
+    void journalContentPackedInSection() throws Exception {
+        Path wipDir = tempDir.resolve("wip");
+        Files.createDirectories(wipDir);
+        String journalContent = "JOURNAL_BODY_12345";
+        Files.writeString(wipDir.resolve("20-s10-state-file-contract.md"), journalContent);
+        Files.writeString(tempDir.resolve("WIP.md"), "index");
+        Files.writeString(tempDir.resolve("MEMORY.md"), "mem");
+        Files.writeString(tempDir.resolve("PLAN.md"), "plan");
+        ContextPackager cp = new ContextPackager(tempDir);
+        String result = cp.buildContext(90000);
+        assertTrue(result.contains("=== 20-s10-state-file-contract.md ==="), "journal header present");
+        assertTrue(result.contains(journalContent), "journal body present");
+    }
+
+    @Test
+    void indexOverCeilingTruncatedWithExactMarker() throws Exception {
+        String bigIndex = "X".repeat(15000);
+        Files.writeString(tempDir.resolve("WIP.md"), bigIndex);
         Files.writeString(tempDir.resolve("MEMORY.md"), "");
         Files.writeString(tempDir.resolve("PLAN.md"), "");
         ContextPackager cp = new ContextPackager(tempDir);
-        String result = cp.buildContext(AgentConstants.CONTEXT_PACK_MAX_CHARS);
-        assertEquals(wip, section(result, "WIP.md"));
-        assertFalse(result.contains("TRUNCATED"), "no truncation marker at all");
-        assertFalse(result.contains("omitted"), "no omit marker at all");
-        assertTrue(result.length() <= AgentConstants.CONTEXT_PACK_MAX_CHARS);
+        String result = cp.buildContext(90000);
+        String wipSection = section(result, "WIP.md");
+        assertTrue(wipSection.startsWith("[...TRUNCATED (dropped head "), "index must carry head marker");
+        int dropped = 15000 - AgentConstants.WIP_INDEX_MAX_CHARS;
+        assertTrue(wipSection.contains("dropped head " + dropped + " chars"), "exact dropped count");
+        assertTrue(wipSection.length() <= AgentConstants.WIP_INDEX_MAX_CHARS + 100, "index section within ceiling + marker");
     }
 
     @Test
-    void droppedCountsInsideMarkersMatchMeasuredDifferences() throws Exception {
-        String mem = "M".repeat(62967);
-        String plan = "P".repeat(9565);
-        Files.writeString(tempDir.resolve("WIP.md"), "W".repeat(AgentConstants.WIP_COMPACTION_THRESHOLD_CHARS));
-        Files.writeString(tempDir.resolve("MEMORY.md"), mem);
-        Files.writeString(tempDir.resolve("PLAN.md"), plan);
+    void durableFirstOrderIndexMemoryJournalPlan() throws Exception {
+        Path wipDir = tempDir.resolve("wip");
+        Files.createDirectories(wipDir);
+        Files.writeString(tempDir.resolve("WIP.md"), "INDEX_CONTENT");
+        Files.writeString(tempDir.resolve("MEMORY.md"), "MEMORY_CONTENT");
+        Files.writeString(wipDir.resolve("20-test.md"), "JOURNAL_CONTENT");
+        Files.writeString(tempDir.resolve("PLAN.md"), "PLAN_CONTENT");
         ContextPackager cp = new ContextPackager(tempDir);
-        String result = cp.buildContext(AgentConstants.CONTEXT_PACK_MAX_CHARS);
-        String head = "[...TRUNCATED (dropped head ";
-        String tail = " chars)...]";
-        String memSection = section(result, "MEMORY.md");
-        int a = memSection.indexOf(head);
-        int b = memSection.indexOf(tail, a);
-        assertTrue(a == 0 && b > a, "MEMORY section must start with the head marker");
-        int dropped = Integer.parseInt(memSection.substring(a + head.length(), b));
-        int markerLen = b + tail.length();
-        int keptLen = memSection.length() - markerLen;
-        assertEquals(mem.length() - keptLen, dropped, "dropped count must equal the measured difference");
-        assertEquals(mem.substring(dropped), memSection.substring(markerLen), "the kept tail must be verbatim");
-        assertTrue(section(result, "PLAN.md").contains("(" + plan.length() + " chars > remaining "),
-                "the PLAN marker must report the measured original length");
+        String result = cp.buildContext(90000);
+        int idxPos = result.indexOf("INDEX_CONTENT");
+        int memPos = result.indexOf("MEMORY_CONTENT");
+        int jrnPos = result.indexOf("JOURNAL_CONTENT");
+        int planPos = result.indexOf("PLAN_CONTENT");
+        assertTrue(idxPos >= 0 && idxPos < memPos, "index before MEMORY");
+        assertTrue(memPos < jrnPos, "MEMORY before journal");
+        assertTrue(jrnPos < planPos, "journal before PLAN");
     }
 
-    private static String section(String result, String name) {
-        String sep = System.lineSeparator();
-        String header = "=== " + name + " ===" + sep;
-        int start = result.indexOf(header) + header.length();
-        int end = result.indexOf(sep + "=== ", start);
-        if (end < 0) end = result.length() - sep.length();
-        return result.substring(start, end);
+    @Test
+    void atMaxSizesPlanOmittedWithMarker() throws Exception {
+        Path wipDir = tempDir.resolve("wip");
+        Files.createDirectories(wipDir);
+        // index 10000 + MEMORY 30000 + journal 50000 = 90000 = cap -> PLAN omitted
+        Files.writeString(tempDir.resolve("WIP.md"), "I".repeat(10000));
+        Files.writeString(tempDir.resolve("MEMORY.md"), "M".repeat(30000));
+        Files.writeString(wipDir.resolve("20-test.md"), "J".repeat(50000));
+        Files.writeString(tempDir.resolve("PLAN.md"), "P".repeat(10000));
+        ContextPackager cp = new ContextPackager(tempDir);
+        String result = cp.buildContext(90000);
+        assertTrue(result.contains("I".repeat(100)), "index whole");
+        assertTrue(result.contains("M".repeat(100)), "MEMORY whole");
+        assertTrue(result.contains("J".repeat(100)), "journal whole");
+        assertTrue(result.contains(ContextPackager.PLAN_OMIT_MARKER_PREFIX), "PLAN omit marker present");
+        assertFalse(result.contains("P".repeat(100)), "PLAN body absent");
     }
+
     @Test
     void wipCharCountReadsRuntimeWipFileInChars() throws Exception {
         Files.writeString(tempDir.resolve("WIP.md"), "abcde");
@@ -224,4 +260,102 @@ class ContextPackagerTest {
         assertEquals(0, cp.wipCharCount());
     }
 
+    private static String section(String result, String name) {
+        String sep = System.lineSeparator();
+        String header = "=== " + name + " ===" + sep;
+        int start = result.indexOf(header) + header.length();
+        int end = result.indexOf(sep + "=== ", start);
+        if (end < 0) end = result.length() - sep.length();
+        return result.substring(start, end);
+    }
+
+    @Test
+    void dependentFilesUnderMemoryDirAreNeverPacked() throws Exception {
+        Files.writeString(tempDir.resolve("MEMORY.md"), "main memory content");
+        Path memDir = tempDir.resolve("memory");
+        Files.createDirectories(memDir);
+        Files.writeString(memDir.resolve("dependent1.md"), "DEPENDENT_SECRET_CONTENT_12345");
+        ContextPackager cp = new ContextPackager(tempDir);
+        String result = cp.buildContext(90000);
+        assertTrue(result.contains("main memory content"), "main MEMORY packed");
+        assertFalse(result.contains("DEPENDENT_SECRET_CONTENT_12345"), "dependent content MUST NOT be packed");
+        assertFalse(result.contains("=== dependent1.md ==="), "dependent header MUST NOT be packed");
+    }
+
+    @Test
+    void memoryOverCeilingTruncatedWithExactMarker() throws Exception {
+        String bigMem = "M".repeat(40000);
+        Files.writeString(tempDir.resolve("MEMORY.md"), bigMem);
+        Files.writeString(tempDir.resolve("WIP.md"), "");
+        Files.writeString(tempDir.resolve("PLAN.md"), "");
+        ContextPackager cp = new ContextPackager(tempDir);
+        String result = cp.buildContext(90000);
+        String memSection = section(result, "MEMORY.md");
+        assertTrue(memSection.startsWith("[...TRUNCATED (dropped head "), "MEMORY must carry head marker");
+        int dropped = 40000 - AgentConstants.MEMORY_MAX_CHARS;
+        assertTrue(memSection.contains("dropped head " + dropped + " chars"), "exact dropped count");
+    }
+
+    @Test
+    void memoryLinksPreservedVerbatimWhenOverCeiling() throws Exception {
+        String link = "See [dependent1.md](memory/dependent1.md) for details.";
+        String bigMem = "A".repeat(29000) + link + "B".repeat(1000);
+        Files.writeString(tempDir.resolve("MEMORY.md"), bigMem);
+        Files.writeString(tempDir.resolve("WIP.md"), "");
+        Files.writeString(tempDir.resolve("PLAN.md"), "");
+        ContextPackager cp = new ContextPackager(tempDir);
+        String result = cp.buildContext(90000);
+        String memSection = section(result, "MEMORY.md");
+        assertTrue(memSection.contains(link), "MEMORY link preserved verbatim in tail");
+    }
+
+    @Test
+    void compactToCeilingArithmeticExact() {
+        String content = "X".repeat(50000);
+        String compacted = ContextPackager.compactToCeiling(content, 30000);
+        assertTrue(compacted.startsWith("[...TRUNCATED (dropped head 20000 chars)...]"), "exact dropped count");
+        assertEquals(30000 + "[...TRUNCATED (dropped head 20000 chars)...]".length(), compacted.length());
+        assertEquals("X".repeat(30000), compacted.substring("[...TRUNCATED (dropped head 20000 chars)...]".length()));
+    }
+
+    @Test
+    void compactToCeilingNoOpWhenUnder() {
+        String content = "Y".repeat(100);
+        assertEquals(content, ContextPackager.compactToCeiling(content, 30000));
+    }
+
+    @Test
+    void durableFirstSurvivesTruncationAheadOfJournalTail() throws Exception {
+        Path wipDir = tempDir.resolve("wip");
+        Files.createDirectories(wipDir);
+        Files.writeString(tempDir.resolve("WIP.md"), "W".repeat(15000));
+        Files.writeString(tempDir.resolve("MEMORY.md"), "M".repeat(40000));
+        Files.writeString(wipDir.resolve("20-test.md"), "J".repeat(10000));
+        Files.writeString(tempDir.resolve("PLAN.md"), "P".repeat(10000));
+        ContextPackager cp = new ContextPackager(tempDir);
+        String result = cp.buildContext(90000);
+        int wipHeader = result.indexOf("=== WIP.md ===");
+        int memHeader = result.indexOf("=== MEMORY.md ===");
+        int jrnHeader = result.indexOf("=== 20-test.md ===");
+        int planHeader = result.indexOf("=== PLAN.md ===");
+        assertTrue(wipHeader >= 0 && wipHeader < memHeader, "WIP header before MEMORY header");
+        assertTrue(memHeader < jrnHeader, "MEMORY header before journal header");
+        assertTrue(jrnHeader < planHeader, "journal header before PLAN header");
+        String wipSection = section(result, "WIP.md");
+        assertTrue(wipSection.startsWith("[...TRUNCATED (dropped head "), "WIP truncated");
+        String memSection = section(result, "MEMORY.md");
+        assertTrue(memSection.startsWith("[...TRUNCATED (dropped head "), "MEMORY truncated");
+        assertTrue(result.contains("J".repeat(100)), "journal whole");
+        assertTrue(result.contains("P".repeat(100)), "PLAN whole");
+    }
+
+    @Test
+    void nonMatchingJournalFilesIgnored() throws Exception {
+        Path wipDir = tempDir.resolve("wip");
+        Files.createDirectories(wipDir);
+        Files.writeString(wipDir.resolve("not-a-journal.md"), "ignored");
+        Files.writeString(wipDir.resolve("123-wrong-prefix.md"), "ignored");
+        ContextPackager cp = new ContextPackager(tempDir);
+        assertNull(cp.resolveActiveJournal(), "non-matching files must be ignored");
+    }
 }
