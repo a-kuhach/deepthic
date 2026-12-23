@@ -351,7 +351,6 @@ if exist "%SRC%\.gitignore"               copy /Y "%SRC%\.gitignore"            
 
 if exist "%SRC%\.gitattributes"           copy /Y "%SRC%\.gitattributes"           "%BUILD_DIR%\.gitattributes"           >nul
 
-if exist "%SRC%\winrect.ps1"              copy /Y "%SRC%\winrect.ps1"              "%BUILD_DIR%\winrect.ps1"              >nul
 
 if exist "%SRC%\code_mutation.ps1"        copy /Y "%SRC%\code_mutation.ps1"        "%BUILD_DIR%\code_mutation.ps1"        >nul
 

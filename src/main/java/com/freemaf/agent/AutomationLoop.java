@@ -1159,7 +1159,7 @@ public final class AutomationLoop implements Runnable {
 
 
                 if (analystDone) {
-                    if (tryConsumePendingOverMarker(responseRole, "AGENT_DONE", "Ты запросил AGENT_DONE до того, как это сообщение пришло. Работа НЕ была остановлена (анализ продолжается), чтобы доставить сообщение.")) { continue; }
+                    if (tryConsumePendingOverMarker(responseRole, "AGENT_DONE", "You requested AGENT_DONE before this message arrived. Work was NOT stopped (analysis continues) in order to deliver the message.")) { continue; }
                     statusMarker.setState(StatusMarker.State.WORKING);
 
                     StringBuilder plp = new StringBuilder();
@@ -1171,7 +1171,7 @@ public final class AutomationLoop implements Runnable {
 
                     plp.append("Первая строка ответа: [PLANNER]. Первая строка PS-блока: Write-Output \"ROLE: PLANNER\" в кавычках.").append(System.lineSeparator());
 
-                    plp.append("Составь план в agent/project/PLAN.md через PS-скрипт, шаг за шагом.").append(System.lineSeparator());
+                    plp.append("Draft the plan in agent/project/PLAN.md via a PS script, step by step.").append(System.lineSeparator());
 
                     plp.append("Не используй AGENT_PAUSE. В конце — Write-Output \"USER_MSG: READY_FOR_PLAN_REVIEW\".").append(System.lineSeparator());
 
@@ -1200,7 +1200,7 @@ public final class AutomationLoop implements Runnable {
 
 
                                 if (mp == MarkerProcessResult.HALT) {
-                    if (tryConsumePendingOverMarker(responseRole, "AGENT_STOP", "Ты запросил AGENT_STOP до того, как это сообщение пришло. Работа НЕ была остановлена, чтобы доставить сообщение.")) { continue; }
+                    if (tryConsumePendingOverMarker(responseRole, "AGENT_STOP", "You requested AGENT_STOP before this message arrived. Work was NOT stopped in order to deliver the message.")) { continue; }
                     try { switchToExecutor(); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
                     return;
                 }
@@ -1234,7 +1234,7 @@ public final class AutomationLoop implements Runnable {
 
 
                                 if (mp == MarkerProcessResult.PAUSE) {
-                    if (tryConsumePendingOverMarker(responseRole, "AGENT_PAUSE", "Ты запросил AGENT_PAUSE до того, как это сообщение пришло. Работа НЕ была приостановлена, чтобы доставить сообщение.")) { continue; }
+                    if (tryConsumePendingOverMarker(responseRole, "AGENT_PAUSE", "You requested AGENT_PAUSE before this message arrived. Work was NOT paused in order to deliver the message.")) { continue; }
                     String filteredPause = filterPauseOutput(scriptLog);
                     if (filteredPause != null && !filteredPause.isBlank()) {
                         pendingPauseOutput = filteredPause;
@@ -1292,7 +1292,7 @@ public final class AutomationLoop implements Runnable {
 
                     jp.append("В USER_MSG выведи либо PLAN_APPROVED, либо PLAN_REJECTED: причина.").append(System.lineSeparator());
 
-                    jp.append("PLAN.md приведён ниже в этом же промпте. Используй его напрямую. Если нужны другие файлы — сгенерируй PS-скрипт с Get-Content -Raw -Encoding UTF8 и прочитай их. Не отвечай \"не вижу контента\".").append(System.lineSeparator());
+                    jp.append("PLAN.md is included below in this same prompt. Use it directly. If you need other files, generate a PS script with Get-Content -Raw -Encoding UTF8 and read them. Do not reply \"I cannot see the content\".").append(System.lineSeparator());
 
                     jp.append(System.lineSeparator());
 
@@ -1357,7 +1357,7 @@ public final class AutomationLoop implements Runnable {
 
                     ep.append("Действуй по вердикту:").append(System.lineSeparator());
 
-                    ep.append("- PLAN_REJECTED: перепиши план в agent/project/PLAN.md, затем USER_MSG: READY_FOR_PLAN_REVIEW.").append(System.lineSeparator());
+                    ep.append("- PLAN_REJECTED: rewrite the plan in agent/project/PLAN.md, then USER_MSG: READY_FOR_PLAN_REVIEW.").append(System.lineSeparator());
 
                     ep.append("- PLAN_APPROVED: приступай к выполнению плана.").append(System.lineSeparator());
 
@@ -1460,7 +1460,7 @@ public final class AutomationLoop implements Runnable {
 
                         jp.append("В USER_MSG выведи либо RESULT_APPROVED, либо RESULT_REJECTED: причина.").append(System.lineSeparator());
 
-                        jp.append("Если для проверки тебе нужны PLAN.md, WIP.md или список файлов — сгенерируй PS-скрипт с Get-Content -Raw -Encoding UTF8 и прочитай их сам в следующей итерации. Не отвечай \"не вижу контента\" — сгенерируй PS-скрипт.").append(System.lineSeparator());
+                        jp.append("If you need PLAN.md, WIP.md or a file list for verification, generate a PS script with Get-Content -Raw -Encoding UTF8 and read them yourself in the next iteration. Do not reply \"I cannot see the content\" - generate a PS script.").append(System.lineSeparator());
 
                         jp.append(System.lineSeparator());
 
@@ -1524,7 +1524,7 @@ public final class AutomationLoop implements Runnable {
 
                         jp.append("В USER_MSG выведи либо PLAN_APPROVED, либо PLAN_REJECTED: причина.").append(System.lineSeparator());
 
-                        jp.append("PLAN.md приведён ниже в этом же промпте. Используй его напрямую. Если нужны другие файлы — сгенерируй PS-скрипт с Get-Content -Raw -Encoding UTF8. Не отвечай \"не вижу контента\".").append(System.lineSeparator());
+                        jp.append("PLAN.md is included below in this same prompt. Use it directly. If you need other files, generate a PS script with Get-Content -Raw -Encoding UTF8. Do not reply \"I cannot see the content\".").append(System.lineSeparator());
 
                         jp.append(System.lineSeparator());
 
@@ -1597,13 +1597,13 @@ public final class AutomationLoop implements Runnable {
 
                     retry.append("Повтори ответ одной строкой fenced PowerShell. Первая строка внутри блока ОБЯЗАТЕЛЬНО: Write-Output \"ROLE: ")
 
-                            .append(activeReviewerRole).append("\" (в двойных кавычках).").append(System.lineSeparator());
+                            .append(activeReviewerRole).append("\" (in double quotes).").append(System.lineSeparator());
 
-                    retry.append("Если ты выносишь вердикт — добавь Write-Output \"USER_MSG: <PLAN_APPROVED|PLAN_REJECTED|RESULT_APPROVED|RESULT_REJECTED|CODE_APPROVED|CODE_REJECTED>: <причина>\".")
+                    retry.append("If you are issuing a verdict, add Write-Output \"USER_MSG: <PLAN_APPROVED|PLAN_REJECTED|RESULT_APPROVED|RESULT_REJECTED|CODE_APPROVED|CODE_REJECTED>: <reason>\".")
 
                             .append(System.lineSeparator());
 
-                    retry.append("Никаких интерактивных команд (Set без параметров, Read-Host и т.п.). Ничего до блока и после.").append(System.lineSeparator());
+                    retry.append("No interactive commands (Set without parameters, Read-Host, etc.). Nothing before or after the block.").append(System.lineSeparator());
 
                     retry.append(System.lineSeparator());
 

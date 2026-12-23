@@ -45,7 +45,8 @@ public final class Config {
 
         DEFAULTS.put("timeout.attach_poll_ms", "500");
 
-        DEFAULTS.put("min_interval_ms", "1000");
+        // DECISION P18-3 [j18:P18-3] - KEEP-25 frozen; wire the literal to AgentConstants so MIN_INTERVAL_MS stays live.
+        DEFAULTS.put("min_interval_ms", String.valueOf(AgentConstants.MIN_INTERVAL_MS));
 
         DEFAULTS.put("max_retries", "3");
 

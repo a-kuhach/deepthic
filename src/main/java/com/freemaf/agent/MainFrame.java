@@ -2113,13 +2113,13 @@ try {
 
                 chatConsole.appendSystem("Failed to read WIP.md - " + e.getMessage());
 
-                wip = "(не удалось прочитать WIP.md: " + e.getMessage() + ")";
+                wip = "(failed to read WIP.md: " + e.getMessage() + ")";
 
             }
 
         } else {
 
-            wip = "(файл agent/project/WIP.md не найден — журнал ещё не создан)";
+            wip = "(file agent/project/WIP.md not found - journal not yet created)";
 
             chatConsole.appendSystem("WIP.md not found, sending restart without journal.");
 

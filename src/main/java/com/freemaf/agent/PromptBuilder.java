@@ -7,6 +7,7 @@ package com.freemaf.agent;
 //   D46 [j01]: a WIP-size indicator line reaches EVERY message, built from wipCharCount and the threshold.
 //   The footnote is an ASCII string bounded at 400 chars (planner rule R4-G of the S4 plan); the wrong/correct
 //   expansion was deleted as a planned deletion, superseded under D34.
+//   DECISION A6 [j17:S9-LEAN] - four-argument build had zero callers in the S9 census; removed as dead code.
 public final class PromptBuilder {
 
     public static final String FORMAT_REMINDER =
@@ -17,48 +18,6 @@ public final class PromptBuilder {
             + " blocking question = USER_MSG + AGENT_PAUSE pair.";
 
     private PromptBuilder() {}
-
-    public static String build(String systemInstruction, String context, String userMessage, String scriptLog) {
-
-        StringBuilder sb = new StringBuilder();
-
-        if (systemInstruction != null && !systemInstruction.isBlank()) {
-
-            sb.append("### SYSTEM_INSTRUCTION").append(System.lineSeparator());
-
-            sb.append(systemInstruction).append(System.lineSeparator());
-
-        }
-
-        if (context != null && !context.isBlank()) {
-
-            sb.append("### CONTEXT").append(System.lineSeparator());
-
-            sb.append(context).append(System.lineSeparator());
-
-        }
-
-        if (userMessage != null && !userMessage.isBlank()) {
-
-            sb.append("### USER_MESSAGE").append(System.lineSeparator());
-
-            sb.append(userMessage).append(System.lineSeparator());
-
-        }
-
-        if (scriptLog != null && !scriptLog.isBlank()) {
-
-            sb.append("### SCRIPT_EXECUTION_LOG").append(System.lineSeparator());
-
-            sb.append(scriptLog).append(System.lineSeparator());
-
-        }
-
-        sb.append(FORMAT_REMINDER);
-
-        return sb.toString();
-
-    }
 
     public static String buildFollowUp(String formatReminder, String payload) {
 
