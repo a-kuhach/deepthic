@@ -6,7 +6,12 @@ public final class MarkerProcessor {
 
     private MarkerProcessor() {}
 
-    public static MarkerProcessResult process(List<MarkerEvent> events, ChatConsole chatConsole, StatusMarker statusMarker) {
+    public record Inputs(List<MarkerEvent> events, ChatConsole chatConsole, StatusMarker statusMarker) {}
+
+    public static MarkerProcessResult process(Inputs in) {
+        List<MarkerEvent> events = in.events();
+        ChatConsole chatConsole = in.chatConsole();
+        StatusMarker statusMarker = in.statusMarker();
         MarkerProcessResult result = MarkerProcessResult.CONTINUE;
         for (MarkerEvent event : events) {
             switch (event.type()) {

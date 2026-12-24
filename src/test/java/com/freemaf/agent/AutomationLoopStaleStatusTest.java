@@ -13,7 +13,7 @@ import static org.mockito.Mockito.verify;
 class AutomationLoopStaleStatusTest {
 
     private static AutomationLoop newLoop(StatusMarker sm) {
-        return new AutomationLoop(mock(ChatConsole.class), mock(ConsolePanel.class), sm, mock(PromptQueue.class), mock(QwenSession.class), mock(PowerShellExecutor.class), new Config(), mock(com.freemaf.agent.cdp.CdpBootstrap.class));
+        return new AutomationLoop(new AutomationLoop.Deps(mock(ChatConsole.class), mock(ConsolePanel.class), sm, mock(PromptQueue.class), mock(QwenSession.class), mock(PowerShellExecutor.class), new Config(), mock(com.freemaf.agent.cdp.CdpBootstrap.class)));
     }
 
     private static void safeSetState(AutomationLoop loop, StatusMarker.State s) throws Exception {

@@ -95,10 +95,17 @@ public final class AutomationLoop implements Runnable {
 
     
 
-    public AutomationLoop(ChatConsole chatConsole, ConsolePanel psConsolePanel,
-                          StatusMarker statusMarker, PromptQueue promptQueue,
-                          QwenSession qwenSession, PowerShellExecutor powerShellExecutor,
-                          Config config, com.freemaf.agent.cdp.CdpBootstrap cdpBootstrap) {
+    public record Deps(ChatConsole chatConsole, ConsolePanel psConsolePanel, StatusMarker statusMarker, PromptQueue promptQueue, QwenSession qwenSession, PowerShellExecutor powerShellExecutor, Config config, com.freemaf.agent.cdp.CdpBootstrap cdpBootstrap) {}
+
+    public AutomationLoop(Deps deps) {
+        ChatConsole chatConsole = deps.chatConsole();
+        ConsolePanel psConsolePanel = deps.psConsolePanel();
+        StatusMarker statusMarker = deps.statusMarker();
+        PromptQueue promptQueue = deps.promptQueue();
+        QwenSession qwenSession = deps.qwenSession();
+        PowerShellExecutor powerShellExecutor = deps.powerShellExecutor();
+        Config config = deps.config();
+        com.freemaf.agent.cdp.CdpBootstrap cdpBootstrap = deps.cdpBootstrap();
         this.chatConsole = chatConsole;
         this.psConsolePanel = psConsolePanel;
         this.statusMarkerInternal = statusMarker;
@@ -1133,7 +1140,7 @@ public final class AutomationLoop implements Runnable {
                     reRequestMigrationConfirm("response has no CONFIRM");
                     continue;
                 }
-                MarkerProcessResult mp = MarkerProcessor.process(events, chatConsole, statusMarker);
+                MarkerProcessResult mp = MarkerProcessor.process(new MarkerProcessor.Inputs(events, chatConsole, statusMarker));
 
                 recognizeMigrationStart(events, responseRole);
 
@@ -1159,7 +1166,7 @@ public final class AutomationLoop implements Runnable {
 
 
                 if (analystDone) {
-                    if (tryConsumePendingOverMarker(responseRole, "AGENT_DONE", "You requested AGENT_DONE before this message arrived. Work was NOT stopped (analysis continues) in order to deliver the message.")) { continue; }
+                    if (tryConsumePendingOverMarker(new PendingOverMarker(responseRole, "AGENT_DONE", "You requested AGENT_DONE before this message arrived. Work was NOT stopped (analysis continues) in order to deliver the message."))) { continue; }
                     statusMarker.setState(StatusMarker.State.WORKING);
 
                     StringBuilder plp = new StringBuilder();
@@ -1200,7 +1207,7 @@ public final class AutomationLoop implements Runnable {
 
 
                                 if (mp == MarkerProcessResult.HALT) {
-                    if (tryConsumePendingOverMarker(responseRole, "AGENT_STOP", "You requested AGENT_STOP before this message arrived. Work was NOT stopped in order to deliver the message.")) { continue; }
+                    if (tryConsumePendingOverMarker(new PendingOverMarker(responseRole, "AGENT_STOP", "You requested AGENT_STOP before this message arrived. Work was NOT stopped in order to deliver the message."))) { continue; }
                     try { switchToExecutor(); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
                     return;
                 }
@@ -1236,7 +1243,7 @@ public final class AutomationLoop implements Runnable {
 
 
                                 if (mp == MarkerProcessResult.PAUSE) {
-                    if (tryConsumePendingOverMarker(responseRole, "AGENT_PAUSE", "You requested AGENT_PAUSE before this message arrived. Work was NOT paused in order to deliver the message.")) { continue; }
+                    if (tryConsumePendingOverMarker(new PendingOverMarker(responseRole, "AGENT_PAUSE", "You requested AGENT_PAUSE before this message arrived. Work was NOT paused in order to deliver the message."))) { continue; }
                     String filteredPause = filterPauseOutput(scriptLog);
                     if (filteredPause != null && !filteredPause.isBlank()) {
                         pendingPauseOutput = filteredPause;
@@ -1703,7 +1710,12 @@ public final class AutomationLoop implements Runnable {
     }
 
 
-    private boolean tryConsumePendingOverMarker(String responseRole, String triggerName, String explanation) {
+    public record PendingOverMarker(String responseRole, String triggerName, String explanation) {}
+
+    private boolean tryConsumePendingOverMarker(PendingOverMarker req) {
+        String responseRole = req.responseRole();
+        String triggerName = req.triggerName();
+        String explanation = req.explanation();
         if (!promptQueue.hasPendingUserDuringWorking()) return false;
         PromptQueue.PendingUser pending = promptQueue.drainPendingUser();
         if (pending == null || pending.text().isBlank()) return false;

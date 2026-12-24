@@ -1601,9 +1601,9 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
 
         try {
 
-            AutomationLoop loop = new AutomationLoop(chatConsole, psConsolePanel, statusMarkerProxy(), promptQueue,
+            AutomationLoop loop = new AutomationLoop(new AutomationLoop.Deps(chatConsole, psConsolePanel, statusMarkerProxy(), promptQueue,
 
-                    qwenSession, powerShellExecutor, config, cdpBootstrap);
+                    qwenSession, powerShellExecutor, config, cdpBootstrap));
 
             loop.setCurrentLoopSupplier(() -> this.currentLoop);
 

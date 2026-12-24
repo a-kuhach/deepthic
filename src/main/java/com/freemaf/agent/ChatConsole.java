@@ -66,25 +66,25 @@ public final class ChatConsole extends JPanel {
 
     public void appendDebug(String line) {
 
-        append("debug", "[debug] " + line, DEBUG_COLOR);
+        append(new AppendRequest("debug", "[debug] " + line, DEBUG_COLOR));
 
     }
 
     public void appendUser(String line) {
 
-        append("user", "You: " + line, USER_COLOR);
+        append(new AppendRequest("user", "You: " + line, USER_COLOR));
 
     }
 
     public void appendAgent(String line) {
 
-        append("agent", "Agent: " + line, AGENT_COLOR);
+        append(new AppendRequest("agent", "Agent: " + line, AGENT_COLOR));
 
     }
 
     public void appendSystem(String line) {
 
-        append("system", "System: " + line, SYSTEM_COLOR);
+        append(new AppendRequest("system", "System: " + line, SYSTEM_COLOR));
 
     }
 
@@ -140,7 +140,12 @@ public final class ChatConsole extends JPanel {
 
     }
 
-    private void append(String rawText, String lineWithPrefix, Color color) {
+    private record AppendRequest(String rawText, String lineWithPrefix, Color color) {}
+
+    private void append(AppendRequest req) {
+        String rawText = req.rawText();
+        String lineWithPrefix = req.lineWithPrefix();
+        Color color = req.color();
 
         ChatHistory.Kind kind = switch (rawText) {
 

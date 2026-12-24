@@ -19,7 +19,7 @@ class MarkerProcessorTest {
     void process_pauseAndStopInThisOrder_returnsHalt() {
         ChatConsole chatConsole = mock(ChatConsole.class);
         StatusMarker statusMarker = mock(StatusMarker.class);
-        MarkerProcessResult result = MarkerProcessor.process(List.of(pause(), stop()), chatConsole, statusMarker);
+        MarkerProcessResult result = MarkerProcessor.process(new MarkerProcessor.Inputs(List.of(pause(), stop()), chatConsole, statusMarker));
         assertEquals(MarkerProcessResult.HALT, result);
         verify(statusMarker, never()).setState(StatusMarker.State.PAUSED);
     }
@@ -28,7 +28,7 @@ class MarkerProcessorTest {
     void process_stopAndPauseInThisOrder_returnsHalt() {
         ChatConsole chatConsole = mock(ChatConsole.class);
         StatusMarker statusMarker = mock(StatusMarker.class);
-        MarkerProcessResult result = MarkerProcessor.process(List.of(stop(), pause()), chatConsole, statusMarker);
+        MarkerProcessResult result = MarkerProcessor.process(new MarkerProcessor.Inputs(List.of(stop(), pause()), chatConsole, statusMarker));
         assertEquals(MarkerProcessResult.HALT, result);
         verify(statusMarker, never()).setState(StatusMarker.State.PAUSED);
     }
@@ -37,7 +37,7 @@ class MarkerProcessorTest {
     void process_pauseOnly_returnsPause() {
         ChatConsole chatConsole = mock(ChatConsole.class);
         StatusMarker statusMarker = mock(StatusMarker.class);
-        MarkerProcessResult result = MarkerProcessor.process(List.of(pause()), chatConsole, statusMarker);
+        MarkerProcessResult result = MarkerProcessor.process(new MarkerProcessor.Inputs(List.of(pause()), chatConsole, statusMarker));
         assertEquals(MarkerProcessResult.PAUSE, result);
     }
 
@@ -45,7 +45,7 @@ class MarkerProcessorTest {
     void process_stopOnly_returnsHalt() {
         ChatConsole chatConsole = mock(ChatConsole.class);
         StatusMarker statusMarker = mock(StatusMarker.class);
-        MarkerProcessResult result = MarkerProcessor.process(List.of(stop()), chatConsole, statusMarker);
+        MarkerProcessResult result = MarkerProcessor.process(new MarkerProcessor.Inputs(List.of(stop()), chatConsole, statusMarker));
         assertEquals(MarkerProcessResult.HALT, result);
     }
 
@@ -53,7 +53,7 @@ class MarkerProcessorTest {
     void process_emptyEvents_returnsContinue() {
         ChatConsole chatConsole = mock(ChatConsole.class);
         StatusMarker statusMarker = mock(StatusMarker.class);
-        MarkerProcessResult result = MarkerProcessor.process(List.of(), chatConsole, statusMarker);
+        MarkerProcessResult result = MarkerProcessor.process(new MarkerProcessor.Inputs(List.of(), chatConsole, statusMarker));
         assertEquals(MarkerProcessResult.CONTINUE, result);
     }
 
@@ -61,7 +61,7 @@ class MarkerProcessorTest {
     void process_userMsgAndPause_returnsPause() {
         ChatConsole chatConsole = mock(ChatConsole.class);
         StatusMarker statusMarker = mock(StatusMarker.class);
-        MarkerProcessResult result = MarkerProcessor.process(List.of(userMsg(), pause()), chatConsole, statusMarker);
+        MarkerProcessResult result = MarkerProcessor.process(new MarkerProcessor.Inputs(List.of(userMsg(), pause()), chatConsole, statusMarker));
         assertEquals(MarkerProcessResult.PAUSE, result);
     }
 }

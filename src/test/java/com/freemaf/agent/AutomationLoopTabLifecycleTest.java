@@ -41,29 +41,17 @@ class AutomationLoopTabLifecycleTest {
 
 
 
-    private static AutomationLoop newLoop(CdpBootstrap bootstrap, Config config, PromptQueue promptQueue) {
+    private static AutomationLoop newLoop(AutomationLoop.Deps deps) {
 
-        return newLoopWithStatus(bootstrap, config, promptQueue, Mockito.mock(StatusMarker.class));
+        return newLoopWithStatus(deps);
 
     }
 
 
 
-    private static AutomationLoop newLoopWithStatus(CdpBootstrap bootstrap, Config config, PromptQueue promptQueue,
+    private static AutomationLoop newLoopWithStatus(AutomationLoop.Deps deps) {
 
-                                                    StatusMarker statusMarker) {
-
-        ChatConsole chatConsole = Mockito.mock(ChatConsole.class);
-
-        ConsolePanel psConsole = Mockito.mock(ConsolePanel.class);
-
-        QwenSession qwen = Mockito.mock(QwenSession.class);
-
-        PowerShellExecutor psExec = Mockito.mock(PowerShellExecutor.class);
-
-        return new AutomationLoop(chatConsole, psConsole, statusMarker, promptQueue,
-
-                qwen, psExec, config, bootstrap);
+        return new AutomationLoop(deps);
 
     }
 
@@ -79,7 +67,7 @@ class AutomationLoopTabLifecycleTest {
 
         PromptQueue promptQueue = Mockito.mock(PromptQueue.class);
 
-        AutomationLoop loop = newLoop(bootstrap, config, promptQueue);
+        AutomationLoop loop = newLoop(new AutomationLoop.Deps(Mockito.mock(ChatConsole.class), Mockito.mock(ConsolePanel.class), Mockito.mock(StatusMarker.class), promptQueue, Mockito.mock(QwenSession.class), Mockito.mock(PowerShellExecutor.class), config, bootstrap));
 
 
 
@@ -111,7 +99,7 @@ class AutomationLoopTabLifecycleTest {
 
         PromptQueue promptQueue = Mockito.mock(PromptQueue.class);
 
-        AutomationLoop loop = newLoop(bootstrap, config, promptQueue);
+        AutomationLoop loop = newLoop(new AutomationLoop.Deps(Mockito.mock(ChatConsole.class), Mockito.mock(ConsolePanel.class), Mockito.mock(StatusMarker.class), promptQueue, Mockito.mock(QwenSession.class), Mockito.mock(PowerShellExecutor.class), config, bootstrap));
 
 
 
@@ -143,7 +131,7 @@ class AutomationLoopTabLifecycleTest {
         QwenProfilePool.QwenAccount target = new QwenProfilePool.QwenAccount("Next", "profile-03", 0, 0, 0L);
         Mockito.when(bootstrap.nextExecutorAccount()).thenReturn(target);
         Mockito.when(bootstrap.rotateExecutorToNextAccount()).thenReturn(true);
-        AutomationLoop loop = newLoop(bootstrap, config, promptQueue);
+        AutomationLoop loop = newLoop(new AutomationLoop.Deps(Mockito.mock(ChatConsole.class), Mockito.mock(ConsolePanel.class), Mockito.mock(StatusMarker.class), promptQueue, Mockito.mock(QwenSession.class), Mockito.mock(PowerShellExecutor.class), config, bootstrap));
         loop.performSessionMigration(null);
         InOrder inOrder = inOrder(bootstrap);
         inOrder.verify(bootstrap).closeReviewer();
@@ -172,7 +160,7 @@ class AutomationLoopTabLifecycleTest {
         Mockito.when(bootstrap.rotateExecutorToNextAccount()).thenReturn(true);
         Mockito.doThrow(new java.io.IOException("first fails")).doNothing()
                 .when(bootstrap).relaunchExecutorOnCurrentProfile();
-        AutomationLoop loop = newLoopWithStatus(bootstrap, config, promptQueue, statusMarker);
+        AutomationLoop loop = newLoopWithStatus(new AutomationLoop.Deps(Mockito.mock(ChatConsole.class), Mockito.mock(ConsolePanel.class), statusMarker, promptQueue, Mockito.mock(QwenSession.class), Mockito.mock(PowerShellExecutor.class), config, bootstrap));
         long t0 = System.currentTimeMillis();
         loop.performSessionMigration(null);
         long elapsed = System.currentTimeMillis() - t0;
@@ -199,7 +187,7 @@ class AutomationLoopTabLifecycleTest {
         Mockito.when(bootstrap.rotateExecutorToNextAccount()).thenReturn(true);
         Mockito.doThrow(new java.io.IOException("always fails"))
                 .when(bootstrap).relaunchExecutorOnCurrentProfile();
-        AutomationLoop loop = newLoopWithStatus(bootstrap, config, promptQueue, statusMarker);
+        AutomationLoop loop = newLoopWithStatus(new AutomationLoop.Deps(Mockito.mock(ChatConsole.class), Mockito.mock(ConsolePanel.class), statusMarker, promptQueue, Mockito.mock(QwenSession.class), Mockito.mock(PowerShellExecutor.class), config, bootstrap));
         long t0 = System.currentTimeMillis();
         loop.performSessionMigration(null);
         long elapsed = System.currentTimeMillis() - t0;
