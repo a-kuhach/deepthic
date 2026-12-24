@@ -2101,35 +2101,17 @@ try {
 
     private void restartAction() {
 
-        Path wipPath = Path.of("agent", "project", "WIP.md");
+        // DECISION [j21:P21-6]: reuse ContextPackager.buildContext for durable-first packing
+        // (index -> MEMORY -> journal -> PLAN) instead of bespoke WIP.md-only read.
+        String context = contextPackager.buildContext();
 
-        String wip;
-
-        if (Files.exists(wipPath)) {
-
-            try { wip = Files.readString(wipPath, StandardCharsets.UTF_8); }
-
-            catch (IOException e) {
-
-                chatConsole.appendSystem("Failed to read WIP.md - " + e.getMessage());
-
-                wip = "(failed to read WIP.md: " + e.getMessage() + ")";
-
-            }
-
-        } else {
-
-            wip = "(file agent/project/WIP.md not found - journal not yet created)";
-
-            chatConsole.appendSystem("WIP.md not found, sending restart without journal.");
-
-        }
+        String footnote = SystemInstructionProvider.getFormatReminder() + System.lineSeparator()
+                + PromptBuilder.wipSizeIndicator(contextPackager.wipCharCount());
 
         String restartPrompt = PromptBuilder.buildFollowUp(
-                SystemInstructionProvider.getFormatReminder() + System.lineSeparator()
-                        + PromptBuilder.wipSizeIndicator(new ContextPackager().wipCharCount()),
+                footnote,
 
-                "### WIP.md" + System.lineSeparator() + wip + System.lineSeparator()
+                "### CONTEXT" + System.lineSeparator() + context + System.lineSeparator()
 
                         + "Roll back all changes described in the plan and start the plan from scratch.");
 

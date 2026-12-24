@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class PromptBudgetInvariantsTest {
 
+    private static final int INDICATOR_RESERVE_CHARS = 320;
+
     @Test
     void maxTotalEqualsSharedPromptBudget() {
         assertEquals(AgentConstants.PROMPT_SAFE_CAP_CHARS, AutomationLoop.MAX_TOTAL);
@@ -61,14 +63,15 @@ final class PromptBudgetInvariantsTest {
 
     @Test
     void firstSendFitsInsideSafeCap() {
-        // DECISION [j17:A17-17] [j17:E7]: mixed prompt unreachable; first-send fixed 22317 + cap 90000 = 112317 <= 120000.
-        assertTrue(22317 + AgentConstants.CONTEXT_PACK_MAX_CHARS <= AgentConstants.PROMPT_SAFE_CAP_CHARS);
+        // DECISION [j21:P21-2] [j17:E7]: reserve-bounded envelope; first-send fixed 22317 - 71 + 320 = 22566;
+        //   22566 + 90000 = 112566 <= 120000. Covers every indicator length up to the declared reserve.
+        assertTrue(22317 - 71 + INDICATOR_RESERVE_CHARS + AgentConstants.CONTEXT_PACK_MAX_CHARS <= AgentConstants.PROMPT_SAFE_CAP_CHARS);
     }
 
     @Test
     void followUpFitsInsideSafeCap() {
-        // DECISION [j17:A17-17] [j17:E7]: follow-up fixed 426 + stdout 50000 = 50426 <= 120000.
-        assertTrue(426 + AgentConstants.PS_OUTPUT_LIMIT_CHARS <= AgentConstants.PROMPT_SAFE_CAP_CHARS);
+        // DECISION [j21:P21-2] [j17:E7]: footnote worst 353 + 2 + 320 = 675; 675 + 50000 = 50675 <= 120000.
+        assertTrue(353 + 2 + INDICATOR_RESERVE_CHARS + AgentConstants.PS_OUTPUT_LIMIT_CHARS <= AgentConstants.PROMPT_SAFE_CAP_CHARS);
     }
 
     @Test
@@ -124,4 +127,31 @@ final class PromptBudgetInvariantsTest {
         assertTrue(z.contains("above " + thr + " chars"), "threshold source is AgentConstants");
     }
 
+    @Test
+    void wipSizeIndicatorLengthBounded() {
+        int[] counts = {0, 12345, 9999999};
+        for (int c : counts) {
+            String s = PromptBuilder.wipSizeIndicator(c);
+            assertTrue(s.length() <= INDICATOR_RESERVE_CHARS, "indicator length " + s.length() + " at count " + c);
+        }
+    }
+
+    @Test
+    void wipSizeIndicatorCarriesWindowAndAllCeilings() {
+        String s = PromptBuilder.wipSizeIndicator(12345);
+        assertTrue(s.contains("send window " + AgentConstants.PROMPT_SAFE_CAP_CHARS + " chars"), "send window from constant");
+        assertTrue(s.contains("above " + AgentConstants.WIP_INDEX_MAX_CHARS + " chars"), "index ceiling from constant");
+        assertTrue(s.contains("above " + AgentConstants.WIP_COMPACTION_THRESHOLD_CHARS + " chars"), "journal ceiling from constant");
+        assertTrue(s.contains("MEMORY " + AgentConstants.MEMORY_MAX_CHARS), "MEMORY ceiling from constant");
+        assertTrue(s.contains("dependent " + AgentConstants.MEMORY_DEPENDENT_MAX_CHARS), "dependent ceiling from constant");
+        assertTrue(s.contains("measure file size in chars"), "character measurement advice");
+        assertTrue(s.contains("split large reads"), "split large reads advice");
+    }
+
+
+    @Test
+    void restartPromptFitsInsideSafeCap() {
+        // DECISION [j21:P21-6]: footnote worst 353 + 2 + 320 = 675; 675 + 90000 = 90675 <= 120000.
+        assertTrue(353 + 2 + INDICATOR_RESERVE_CHARS + AgentConstants.CONTEXT_PACK_MAX_CHARS <= AgentConstants.PROMPT_SAFE_CAP_CHARS);
+    }
 }

@@ -1211,15 +1211,17 @@ public final class AutomationLoop implements Runnable {
 
                 int outputLimit = config.getInt("ps.output.limit_chars", AgentConstants.PS_OUTPUT_LIMIT_CHARS);
 
-                boolean outputTooLarge = filteredResult.stdout() != null && filteredResult.stdout().length() > outputLimit;
+                boolean outputTooLarge = outputTooLarge(filteredResult, outputLimit);
 
                 String scriptLog;
 
                 if (outputTooLarge) {
 
+                    int soLen = nullSafe(filteredResult.stdout()).length();
+                    int seLen = nullSafe(filteredResult.stderr()).length();
                     appendSystem("PS output exceeded limit " + outputLimit + " chars (stdout="
-
-                            + filteredResult.stdout().length() + "); notifying agent, log suppressed.");
+                            + soLen + ", stderr=" + seLen + ", combined=" + (soLen + seLen)
+                            + "); notifying agent, log suppressed.");
 
                     scriptLog = buildOutputLimitWarning(filteredResult, outputLimit);
 
@@ -1292,13 +1294,7 @@ public final class AutomationLoop implements Runnable {
 
                     jp.append("В USER_MSG выведи либо PLAN_APPROVED, либо PLAN_REJECTED: причина.").append(System.lineSeparator());
 
-                    jp.append("PLAN.md is included below in this same prompt. Use it directly. If you need other files, generate a PS script with Get-Content -Raw -Encoding UTF8 and read them. Do not reply \"I cannot see the content\".").append(System.lineSeparator());
-
-                    jp.append(System.lineSeparator());
-
-                    jp.append("### PLAN.md").append(System.lineSeparator());
-
-                    jp.append(planContent);
+                    jp.append(planSection(planContent));
 
                     promptQueue.add(jp.toString());
 
@@ -1524,11 +1520,7 @@ public final class AutomationLoop implements Runnable {
 
                         jp.append("В USER_MSG выведи либо PLAN_APPROVED, либо PLAN_REJECTED: причина.").append(System.lineSeparator());
 
-                        jp.append("PLAN.md is included below in this same prompt. Use it directly. If you need other files, generate a PS script with Get-Content -Raw -Encoding UTF8. Do not reply \"I cannot see the content\".").append(System.lineSeparator());
-
-                        jp.append(System.lineSeparator());
-
-                        jp.append("### PLAN.md").append(System.lineSeparator()).append(planContent);
+                        jp.append(planSection(planContent));
 
                         promptQueue.add(jp.toString());
 
@@ -1896,24 +1888,18 @@ public final class AutomationLoop implements Runnable {
 
 
 
-    private static String buildOutputLimitWarning(ExecutionResult r, int limit) {
-
+    static String buildOutputLimitWarning(ExecutionResult r, int limit) {
         int so = r.stdout() == null ? 0 : r.stdout().length();
-
-        return "### EXECUTION_OUTPUT_LIMIT_EXCEEDED" + System.lineSeparator()
-
-                + "stdout=" + so + " chars, limit=" + limit + " chars." + System.lineSeparator()
-
-                + "Разбей запрос вывода на несколько этапов или перепроверь корректность запроса." + System.lineSeparator()
-
-                + "- Не запрашивай содержимое целых папок." + System.lineSeparator()
-
-                + "- Сначала получи список файлов с размерами: Get-ChildItem -Recurse -File | Select-Object FullName, Length." + System.lineSeparator()
-
-                + "- Затем выборочно читай нужные файлы (1-3 за раз) через Get-Content -Raw -Encoding UTF8 <путь>." + System.lineSeparator()
-
-                + "- Файлы в папке agent/ недоступны агентам — не запрашивай их." + System.lineSeparator();
-
+        int se = r.stderr() == null ? 0 : r.stderr().length();
+        int combined = so + se;
+        String sep = System.lineSeparator();
+        return "### EXECUTION_OUTPUT_LIMIT_EXCEEDED" + sep
+                + "stdout=" + so + " chars, stderr=" + se + " chars, combined=" + combined + " chars, limit=" + limit + " chars." + sep
+                + "The log is suppressed and not silently cut. Split the output request into stages or verify the query." + sep
+                + "- Do not request the contents of whole folders." + sep
+                + "- Measure file size in CHARACTERS before reading, e.g. [System.IO.File]::ReadAllText($p).Length. Get-ChildItem Length reports bytes, not characters." + sep
+                + "- The send window is " + AgentConstants.PROMPT_SAFE_CAP_CHARS + " chars; split your reads to stay within it." + sep
+                + "- Under the A runtime the agent owns agent/ and must read and write agent/project/WIP.md (index), agent/project/wip/ (journals), agent/project/MEMORY.md with agent/project/memory/ dependents, and agent/project/PLAN.md." + sep;
     }
 
 
@@ -1965,6 +1951,18 @@ public final class AutomationLoop implements Runnable {
                 + PromptBuilder.wipSizeIndicator(wipChars);
     }
 
+    static String planSection(String planContent) {
+        String sep = System.lineSeparator();
+        if (planContent != null && !planContent.isBlank()) {
+            return "PLAN.md is included below in this same prompt. Use it directly. If you need other files, generate a PS script with Get-Content -Raw -Encoding UTF8 and read them. Do not reply \"I cannot see the content\"." + sep
+                    + sep
+                    + "### PLAN.md" + sep
+                    + planContent;
+        } else {
+            return "PLAN.md is not available in this prompt. If you need PLAN.md, WIP.md or a file list for verification, generate a PS script with Get-Content -Raw -Encoding UTF8 and read them yourself in the next iteration. Do not reply \"I cannot see the content\" - generate a PS script." + sep;
+        }
+    }
+
     static int contextBudgetFor(int fixedLen, int configuredCap) {
         if (fixedLen + configuredCap <= MAX_TOTAL) {
             return configuredCap;
@@ -1976,5 +1974,12 @@ public final class AutomationLoop implements Runnable {
         String sep = System.lineSeparator();
         return ("### SYSTEM_INSTRUCTION" + sep + sep + "### CONTEXT" + sep + sep + "### USER_MESSAGE" + sep + sep).length();
     }
+
+    static boolean outputTooLarge(ExecutionResult r, int limit) {
+        return nullSafe(r.stdout()).length() + nullSafe(r.stderr()).length() > limit;
+    }
+
+    private static String nullSafe(String s) { return s == null ? "" : s; }
+
 }
 

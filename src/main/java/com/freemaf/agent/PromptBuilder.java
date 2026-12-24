@@ -42,7 +42,12 @@ public final class PromptBuilder {
     public static String wipSizeIndicator(int chars) {
         int safe = Math.max(0, chars);
         return "[WIP size: " + safe + " chars; compact agent/project/WIP.md above "
-                + AgentConstants.WIP_COMPACTION_THRESHOLD_CHARS + " chars]";
+                + AgentConstants.WIP_INDEX_MAX_CHARS + " chars and each journal above "
+                + AgentConstants.WIP_COMPACTION_THRESHOLD_CHARS + " chars; send window "
+                + AgentConstants.PROMPT_SAFE_CAP_CHARS + " chars; ceilings: MEMORY "
+                + AgentConstants.MEMORY_MAX_CHARS + ", dependent "
+                + AgentConstants.MEMORY_DEPENDENT_MAX_CHARS
+                + "; measure file size in chars with a PS script before reading; split large reads]";
     }
 
 }
