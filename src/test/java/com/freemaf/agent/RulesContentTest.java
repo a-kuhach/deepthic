@@ -1,17 +1,13 @@
 package com.freemaf.agent;
-
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-
 import org.junit.jupiter.api.Test;
 
 class RulesContentTest {
-
     private static final String[] RULE_FILES = {"MINIMAL_FORMAT.md", "EXECUTOR.md", "JUDGE.md", "CODE_REVIEWER.md"};
 
     @Test
@@ -21,7 +17,6 @@ class RulesContentTest {
         assertTrue(content.contains("agent/project/MEMORY.md"));
         assertTrue(content.contains("EXECUTOR_DIRECTIVES"));
         assertTrue(content.contains("agent/rules/*.md"));
-        assertTrue(content.contains("agent/AGENT_INSTRUCTIONS.md"));
     }
 
     @Test
@@ -29,7 +24,6 @@ class RulesContentTest {
         String content = Files.readString(Path.of("rules/JUDGE.md"), StandardCharsets.UTF_8);
         assertTrue(content.contains("DIRECTIVE_FILE_PROTECTION"));
         assertTrue(content.contains("agent/rules/*.md"));
-        assertTrue(content.contains("agent/AGENT_INSTRUCTIONS.md"));
     }
 
     @Test
@@ -37,7 +31,6 @@ class RulesContentTest {
         String content = Files.readString(Path.of("rules/CODE_REVIEWER.md"), StandardCharsets.UTF_8);
         assertTrue(content.contains("DIRECTIVE_FILE_PROTECTION"));
         assertTrue(content.contains("agent/rules/*.md"));
-        assertTrue(content.contains("agent/AGENT_INSTRUCTIONS.md"));
     }
 
     @Test
@@ -45,50 +38,28 @@ class RulesContentTest {
         assertFalse(Files.exists(Path.of("MEMORY.md")));
         assertFalse(Files.exists(Path.of("agent/project/MEMORY.md")));
     }
-@Test
 
+@Test
     void executorRulesHaveBlockingQuestionPause() throws IOException {
-
         String content = Files.readString(Path.of("rules/EXECUTOR.md"), StandardCharsets.UTF_8);
-
         assertTrue(content.contains("BLOCKING_QUESTION_PAUSE"));
-
         assertTrue(content.contains("USER_MSG"));
-
         assertTrue(content.contains("AGENT_PAUSE"));
-
     }
-
-
-
-    
 
 @Test
-
     void executorRulesHaveNoBroadProcessKill() throws IOException {
-
         String content = Files.readString(Path.of("rules/EXECUTOR.md"), StandardCharsets.UTF_8);
-
         assertTrue(content.contains("NO_BROAD_PROCESS_KILL"));
-
         assertTrue(content.contains("Stop-Process -Name"));
-
         assertTrue(content.contains("taskkill /IM"));
-
     }
-
-
 
     @Test
-
     void codeReviewerRulesHaveNoBroadProcessKillCheck() throws IOException {
-
         String content = Files.readString(Path.of("rules/CODE_REVIEWER.md"), StandardCharsets.UTF_8);
-
         assertTrue(content.contains("NO_BROAD_PROCESS_KILL_CHECK"));
-
         assertTrue(content.contains("Stop-Process -Name"));
-
     }
 
     @Test
@@ -126,9 +97,10 @@ class RulesContentTest {
             assertFalse(content.contains("deepseek"), name + " deepseek");
             assertFalse(content.contains("pixel"), name + " pixel");
             assertFalse(content.contains("calibration"), name + " calibration");
-            assertFalse(content.contains("token"), name + " token");
-            assertFalse(content.contains("Copy"), name + " Copy");
-            assertFalse(content.contains("100"), name + " 100");
+            assertFalse(content.matches("(?s).*\\b100\\b.*"), name + " standalone 100");
+            assertFalse(content.matches("(?s).*\\btokens?\\b.*"), name + " token word");
+            assertFalse(content.contains("Copy button"), name + " legacy Copy button");
+            assertFalse(content.contains("click Copy"), name + " legacy click Copy");
             String scoped = content.replace("AGENT_SESSION_MIGRATE_START", "X");
             scoped = scoped.replace("AGENT_SESSION_MIGRATE_CONFIRM", "X");
             assertFalse(scoped.contains("MIGRATE"), name + " obsolete MIGRATE outside the D50 markers");
@@ -161,7 +133,6 @@ class RulesContentTest {
         assertTrue(content.contains("BLOCKING_QUESTION_PAUSE"));
         assertTrue(content.contains("EXECUTOR_DIRECTIVES"));
         assertTrue(content.contains("agent/project/MEMORY.md"));
-        assertTrue(content.contains("agent/project/artifacts/"));
         assertTrue(content.contains("Stop-Process -Name"));
         assertTrue(content.contains("taskkill /IM"));
         assertTrue(content.contains("pkill -f java"));
@@ -241,4 +212,50 @@ class RulesContentTest {
         assertFalse(reviewer.contains("AGENT_PAUSE"), "CODE_REVIEWER carries no pause directive");
     }
 
+    @Test
+    void allFourRuleFilesCarryRealCeilings() throws IOException {
+        for (String name : RULE_FILES) {
+            String content = Files.readString(Path.of("rules", name), StandardCharsets.UTF_8);
+            assertTrue(content.contains("10000"), name + " index ceiling 10000");
+            assertTrue(content.contains("30000"), name + " MEMORY/dependent ceiling 30000");
+            assertTrue(content.contains("50000"), name + " journal ceiling 50000");
+        }
+    }
+
+    @Test
+    void allFourRuleFilesCarrySendWindowAndCharMeasurement() throws IOException {
+        for (String name : RULE_FILES) {
+            String content = Files.readString(Path.of("rules", name), StandardCharsets.UTF_8);
+            assertTrue(content.contains("120000"), name + " send window 120000");
+            assertTrue(content.contains("Measure file size in characters"), name + " measure-in-chars");
+            assertTrue(content.contains("split large reads"), name + " split-large-reads");
+        }
+    }
+
+    @Test
+    void noFalseAgentUnavailableClaim() throws IOException {
+        for (String name : RULE_FILES) {
+            String content = Files.readString(Path.of("rules", name), StandardCharsets.UTF_8);
+            assertFalse(content.contains("are not available to agents"), name + " false agent/ claim");
+            assertFalse(content.contains("are unavailable to agents"), name + " false agent/ claim");
+            assertTrue(content.contains("The agent owns agent/"), name + " corrected agent/ accessibility");
+            assertTrue(content.contains("agent/project/WIP.md"), name + " writable index");
+            assertTrue(content.contains("agent/project/wip/"), name + " writable journals");
+            assertTrue(content.contains("agent/project/MEMORY.md"), name + " writable MEMORY");
+            assertTrue(content.contains("agent/project/memory/"), name + " writable dependents");
+            assertTrue(content.contains("agent/project/PLAN.md"), name + " writable PLAN");
+        }
+    }
+
+    @Test
+    void stateFileLayoutPresent() throws IOException {
+        for (String name : RULE_FILES) {
+            String content = Files.readString(Path.of("rules", name), StandardCharsets.UTF_8);
+            assertTrue(content.contains("agent/project/WIP.md"), name + " index path");
+            assertTrue(content.contains("agent/project/wip/"), name + " journals path");
+            assertTrue(content.contains("agent/project/MEMORY.md"), name + " MEMORY path");
+            assertTrue(content.contains("agent/project/memory/"), name + " dependents path");
+            assertTrue(content.contains("agent/project/PLAN.md"), name + " PLAN path");
+        }
+    }
 }

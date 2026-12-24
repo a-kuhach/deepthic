@@ -34,9 +34,12 @@ All prompt budgets derive from a single source (AgentConstants):
 |---|---|
 | Qwen request cap | 131072 chars |
 | SAFE_CAP = MAX_TOTAL (send cap) | 120000 chars |
-| context.pack.max.chars | 60000 chars |
+| context.pack.max.chars | 90000 chars |
 | ps.output.limit_chars (stdout into the next prompt) | 50000 chars |
-| WIP compaction threshold | 50000 chars |
+| Per-journal ceiling (WIP compaction threshold repurposed) | 50000 chars |
+| WIP index ceiling | 10000 chars |
+| MEMORY.md ceiling | 30000 chars |
+| MEMORY dependent ceiling | 30000 chars |
 | Generation timeout | 600000 ms base, plus one streaming-aware extension while generation is in flight (effective ceiling 1200000 ms) |
 
 Over-cap prompts are never silently truncated: the framework composes within budget using explicit truncation markers, or rejects the send with a warning.
@@ -62,13 +65,13 @@ Over-cap prompts are never silently truncated: the framework composes within bud
 
 Runtime configuration lives in agent/config.properties (25 keys). Notable behavior:
 
-- The three coupled budget keys (context.pack.max.chars, ps.output.limit_chars, timeout.generation_ms) are normalized to 60000 / 50000 / 600000 on every load; custom values for these three keys are overwritten.
+- The three coupled budget keys (context.pack.max.chars, ps.output.limit_chars, timeout.generation_ms) are normalized to 90000 / 50000 / 600000 on every load; custom values for these three keys are overwritten.
 - speed.mode is frozen at INSTANT.
 - There is no transport feature-flag key: the transport is CDP-only.
 
 ## Agent protocol
 
-The agent replies in exactly one fenced PowerShell block, executed as a script from the project root. All user-facing text travels via single-line USER_MSG marker outputs inside the block. Recognized markers: USER_MSG, AGENT_PAUSE, AGENT_STOP, AGENT_DONE, AGENT_SESSION_MIGRATE_START and AGENT_SESSION_MIGRATE_CONFIRM; the migration markers travel inside the same fenced block. The agent updates its WIP.md on every send. A FORMAT_REMINDER footnote accompanies every prompt, and the full rulebook is delivered only in the first message of a chat.
+The agent replies in exactly one fenced PowerShell block, executed as a script from the project root. All user-facing text travels via single-line USER_MSG marker outputs inside the block. Recognized markers: USER_MSG, AGENT_PAUSE, AGENT_STOP, AGENT_DONE, AGENT_SESSION_MIGRATE_START and AGENT_SESSION_MIGRATE_CONFIRM; the migration markers travel inside the same fenced block. The agent updates its WIP.md index and the current stage journal on every send; file sizes are measured in characters and the send window is 120000 chars. A FORMAT_REMINDER footnote accompanies every prompt, and the full rulebook is delivered only in the first message of a chat.
 
 ## Files created at runtime
 
@@ -77,8 +80,24 @@ The agent replies in exactly one fenced PowerShell block, executed as a script f
 - agent/cache/_/ - backups created by the framework and by PS-script mutations.
 - agent/app.log - application log.
 - agent/history/ - prompts, responses, scripts and execution logs.
-- agent/project/WIP.md, PLAN.md, PROJECT_STATE.md - agent-maintained project state files (in the target project).
+- agent/project/WIP.md - the index (one line per journal).
+- agent/project/wip/ - per-plan stage journals (NN-slug.md).
+- agent/project/MEMORY.md - long-term memory.
+- agent/project/memory/ - thematic dependents linked from MEMORY.md.
+- agent/project/PLAN.md - the current stage plan (PLANNER edits; other roles read).
 - script.ps1 - the last PowerShell script received from the agent (deleted immediately after execution).
+
+## State files and ceilings
+
+The A runtime maintains the following state files under agent/project/ in the target project:
+
+- **WIP.md** (index): one line per journal, ceiling 10000 chars. Never holds process narrative.
+- **wip/NN-slug.md** (journals): one per stage plan, ceiling 50000 chars each.
+- **MEMORY.md**: long-term memory, ceiling 30000 chars.
+- **memory/**: thematic dependents linked from MEMORY.md, ceiling 30000 chars each. Never delivered with the first send.
+- **PLAN.md**: current stage plan, edited by PLANNER, read by all other roles.
+
+The send window is 120000 characters. The agent measures file sizes in characters before reading and splits large reads across iterations when necessary.
 
 ## UI overview
 

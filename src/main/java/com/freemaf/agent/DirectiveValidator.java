@@ -97,7 +97,7 @@ public final class DirectiveValidator {
                 if (normalized.contains(protectedPath)) {
                     String reason = "Script blocked: write to protected directive file '"
                             + protectedPath
-                            + "' is forbidden. Among directive files only agent/project/MEMORY.md may be modified.";
+                            + "' is forbidden. Rule files (agent/rules/*.md) are protected. State files (WIP.md index, wip/ journals, MEMORY.md with memory/ dependents, PLAN.md) are writable.";
                     return new ValidationResult(false, reason);
                 }
             }
@@ -117,7 +117,7 @@ public final class DirectiveValidator {
             if (literal == null) continue;
             String lower = literal.toLowerCase(Locale.ROOT);
             if (lower.contains("rules/") || lower.contains("agent/rules/")
-                    || lower.contains("agent_instructions.md") || lower.contains("agent/project/plan.md")) {
+                    || lower.contains("agent_instructions.md") ) {
                 aliases.add(m.group(1).toLowerCase(Locale.ROOT));
             }
         }

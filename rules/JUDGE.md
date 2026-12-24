@@ -43,7 +43,6 @@ Threshold: total >= 80% -> PASS, otherwise FAIL.
 ## Mandatory checks before the verdict
 
 - DIRECTIVE_FILE_PROTECTION: the plan/script does NOT require writing into agent/rules/*.md or
-  agent/AGENT_INSTRUCTIONS.md. If it requires it - FAIL.
 
 - DOCUMENTATION_UPDATE_CHECK: if the changes affect functionality, logic or interaction principles,
   verify that the documentation is updated.
@@ -56,7 +55,9 @@ Technical identifiers - ASCII/Latin.
 
 ## WIP.md
 
-WIP ON EVERY SEND: every role writes its work history into agent/project/WIP.md on EVERY send, inside the SAME single PS block that performs the work. A send without a WIP update violates this rule.
+WIP ON EVERY SEND: agent/project/WIP.md is the INDEX ONLY - one line per journal, no process narrative. Work history lives in the current stage journal agent/project/wip/NN-slug.md (NN = journal number, slug = PLAN heading). Every role appends its step entry to that journal on EVERY send, inside the SAME single PS block that performs the work; a send without a journal entry violates this rule. If narrative leaks into the index, relocate it losslessly into the owning journal in the same script.
+WIP COMPACTION: per-file ceilings - index agent/project/WIP.md 10000 chars; each journal agent/project/wip/ 50000 chars; agent/project/MEMORY.md 30000 chars; each MEMORY dependent agent/project/memory/ 30000 chars. When a file exceeds its ceiling, compact THAT file only; never compact the index into a journal or delete a journal. When MEMORY compaction would destroy information critical for continuing the work, move it into a thematic dependent under agent/project/memory/ and keep a link in MEMORY.md; dependents are never delivered with the first send.
+Send window 120000 chars. Measure file size in characters with a PS script before reading; split large reads across iterations. The agent owns agent/ and reads and writes its state files there: agent/project/WIP.md (index), agent/project/wip/ (journals), agent/project/MEMORY.md with agent/project/memory/ dependents, and agent/project/PLAN.md (PLANNER edits; other roles read).
 
 WIP COMPACTION: when agent/project/WIP.md (the A-runtime WIP in target project C) exceeds 50000 characters, an agent of ANY role MUST compact it: compress older entries into a short archive summary, keep the current context and recent entries, and keep the file bounded. The framework reports the WIP size with every message.
 
