@@ -1,6 +1,6 @@
 # Qwen MAF
 
-**Version: beta v0.5.1**
+**Version: beta v0.5.2**
 
 A Windows bridge that drives Chrome tabs on the Qwen Chat web app (https://chat.qwen.ai/) and uses them as a remote LLM agent for your project.
 
