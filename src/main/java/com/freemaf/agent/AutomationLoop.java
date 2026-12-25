@@ -92,6 +92,11 @@ public final class AutomationLoop implements Runnable {
 
             java.util.Set.of("ANALYST", "PLANNER", "EXECUTOR", "JUDGE", "CODE_REVIEWER");
 
+    // DECISION R-S15-1 [j25:S15-154-DIRECTIVE-R-S15-1] - user-directed fix outside the S15 plan: the
+    //   bare-token verdict samples taught the agent to emit USER_MSG outside the fenced block.
+    private static final String VERDICT_PLACEMENT_RULE =
+            "Every verdict and every USER_MSG MUST be a Write-Output \"USER_MSG: ...\" line INSIDE the single fenced PowerShell block; never plain text outside it.";
+
 
 
 
@@ -1304,6 +1309,7 @@ public final class AutomationLoop implements Runnable {
 
                         retry.append("Ты указал роль PLANNER, но не отправил USER_MSG: READY_FOR_PLAN_REVIEW.").append(System.lineSeparator());
 
+                        retry.append(VERDICT_PLACEMENT_RULE).append(System.lineSeparator());
                         retry.append("Если план был изменён — отправь снова с токеном USER_MSG: READY_FOR_PLAN_REVIEW.").append(System.lineSeparator());
 
                         retry.append("Если план не изменён — приступай к его исполнению как EXECUTOR.").append(System.lineSeparator());
@@ -1328,6 +1334,7 @@ public final class AutomationLoop implements Runnable {
 
                     jp.append("Первая строка ответа: [JUDGE]. Первая строка PS-блока: Write-Output ROLE: JUDGE в кавычках.").append(System.lineSeparator());
 
+                    jp.append(VERDICT_PLACEMENT_RULE).append(System.lineSeparator());
                     jp.append("В USER_MSG выведи либо PLAN_APPROVED, либо PLAN_REJECTED: причина.").append(System.lineSeparator());
 
                     jp.append(planSection(planContent));
@@ -1358,6 +1365,7 @@ public final class AutomationLoop implements Runnable {
 
                         cont.append("Продолжи проверку. Ниже — вывод твоего предыдущего PS-скрипта.").append(System.lineSeparator());
 
+                        cont.append(VERDICT_PLACEMENT_RULE).append(System.lineSeparator());
                         cont.append("Если нужно — сгенерируй следующий PS-скрипт. Когда закончишь, вынеси вердикт в USER_MSG строго с токеном PLAN_APPROVED/PLAN_REJECTED/RESULT_APPROVED/RESULT_REJECTED.").append(System.lineSeparator());
 
                         cont.append(System.lineSeparator());
@@ -1389,13 +1397,14 @@ public final class AutomationLoop implements Runnable {
 
                     ep.append("Действуй по вердикту:").append(System.lineSeparator());
 
-                    ep.append("- PLAN_REJECTED: rewrite the plan in agent/project/PLAN.md, then USER_MSG: READY_FOR_PLAN_REVIEW.").append(System.lineSeparator());
+                    ep.append("- PLAN_REJECTED: rewrite the plan in agent/project/PLAN.md, then Write-Output \"USER_MSG: READY_FOR_PLAN_REVIEW\" inside the same fenced PS block.").append(System.lineSeparator());
 
                     ep.append("- PLAN_APPROVED: приступай к выполнению плана.").append(System.lineSeparator());
 
                     ep.append("- RESULT_REJECTED: исправь ошибки, запусти сборку, затем USER_MSG: READY_FOR_RESULT_REVIEW.").append(System.lineSeparator());
 
-                    ep.append("- RESULT_APPROVED: USER_MSG: READY_FOR_CODE_REVIEW.").append(System.lineSeparator());
+                    ep.append("- RESULT_APPROVED: Write-Output \"USER_MSG: READY_FOR_CODE_REVIEW\" inside the same fenced PS block.").append(System.lineSeparator());
+                    ep.append(VERDICT_PLACEMENT_RULE).append(System.lineSeparator());
 
                     ep.append(System.lineSeparator());
 
@@ -1425,6 +1434,7 @@ public final class AutomationLoop implements Runnable {
 
                         cont.append("Продолжи проверку. Ниже — вывод твоего предыдущего PS-скрипта.").append(System.lineSeparator());
 
+                        cont.append(VERDICT_PLACEMENT_RULE).append(System.lineSeparator());
                         cont.append("Если нужно — сгенерируй следующий PS-скрипт. Когда закончишь, вынеси вердикт в USER_MSG строго с токеном CODE_APPROVED/CODE_REJECTED.").append(System.lineSeparator());
 
                         cont.append(System.lineSeparator());
@@ -1454,6 +1464,7 @@ public final class AutomationLoop implements Runnable {
 
                     ep.append("Действуй по вердикту:").append(System.lineSeparator());
 
+                    ep.append(VERDICT_PLACEMENT_RULE).append(System.lineSeparator());
                     ep.append("- CODE_REJECTED: исправь и снова USER_MSG: READY_FOR_CODE_REVIEW.").append(System.lineSeparator());
 
                     ep.append("- CODE_APPROVED: задай пользователю вопрос о приёмке и коммите:").append(System.lineSeparator());
@@ -1490,6 +1501,7 @@ public final class AutomationLoop implements Runnable {
 
                         jp.append("Первая строка ответа: [JUDGE]. Первая строка PS-блока: Write-Output ROLE: JUDGE в кавычках.").append(System.lineSeparator());
 
+                        jp.append(VERDICT_PLACEMENT_RULE).append(System.lineSeparator());
                         jp.append("В USER_MSG выведи либо RESULT_APPROVED, либо RESULT_REJECTED: причина.").append(System.lineSeparator());
 
                         jp.append("If you need PLAN.md, WIP.md or a file list for verification, generate a PS script with Get-Content -Raw -Encoding UTF8 and read them yourself in the next iteration. Do not reply \"I cannot see the content\" - generate a PS script.").append(System.lineSeparator());
@@ -1526,6 +1538,7 @@ public final class AutomationLoop implements Runnable {
 
                         cp.append("Если для оценки нужно прочитать дополнительные файлы — сгенерируй PS-скрипт с Get-Content. Не отвечай \"не вижу контента\".").append(System.lineSeparator());
 
+                        cp.append(VERDICT_PLACEMENT_RULE).append(System.lineSeparator());
                         cp.append("В USER_MSG выведи либо CODE_APPROVED, либо CODE_REJECTED: причина.").append(System.lineSeparator());
 
                         cp.append(System.lineSeparator());
@@ -1554,6 +1567,7 @@ public final class AutomationLoop implements Runnable {
 
                         jp.append("Первая строка ответа: [JUDGE]. Первая строка PS-блока: Write-Output ROLE: JUDGE в кавычках.").append(System.lineSeparator());
 
+                        jp.append(VERDICT_PLACEMENT_RULE).append(System.lineSeparator());
                         jp.append("В USER_MSG выведи либо PLAN_APPROVED, либо PLAN_REJECTED: причина.").append(System.lineSeparator());
 
                         jp.append(planSection(planContent));
