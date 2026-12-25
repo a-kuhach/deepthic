@@ -753,6 +753,10 @@ public final class CdpBootstrap {
     }
 
     public synchronized void ensureExecutorTabFresh() throws Exception {
+        Instance i = exec();
+        if (i != null && i.session != null && !isInstanceRunning(i)) {
+            relaunchExecutorOnCurrentProfile();
+        }
         try {
             if (isExecutorTabOpen()) { closeExecutor(); }
         } catch (Exception e) {

@@ -81,6 +81,8 @@ public final class AutomationLoop implements Runnable {
     private volatile boolean rotationPauseReviewer = false;
     private volatile String pendingPauseOutput = null;
     private volatile boolean terminating = false;
+    private static final int MAX_CONSECUTIVE_DROP_RESUMES = 3;
+    private volatile int consecutiveDropResumes = 0;
     private volatile java.util.function.Supplier<AutomationLoop> currentLoopSupplier = null;
     private final StatusMarker statusMarkerInternal;
 
@@ -507,6 +509,27 @@ public final class AutomationLoop implements Runnable {
         int remaining = GenerationBudget.remaining(nextGenerationNumber() - 1);
         AppLogger.warn("AutomationLoop: session dropped, remaining=" + remaining + ": " + reason);
         if (GenerationBudget.resumeInPlaceAllowed(remaining)) {
+            try {
+                if (cdpBootstrap != null && !cdpBootstrap.isRunning()) {
+                    cdpBootstrap.relaunchExecutorOnCurrentProfile();
+                }
+                if (cdpBootstrap != null) cdpBootstrap.ensureExecutorTabFresh();
+            } catch (Exception e) {
+                AppLogger.warn("AutomationLoop: executor recovery failed after drop: " + e.getMessage());
+                chatConsole.appendSystem("Session dropped; executor relaunch failed: " + e.getMessage() + ". Pausing - press Play to retry.");
+                paused = true;
+                statusMarker.setState(StatusMarker.State.PAUSED);
+                synchronized (pauseMonitor) { pauseMonitor.notifyAll(); }
+                return;
+            }
+            consecutiveDropResumes++;
+            if (consecutiveDropResumes > MAX_CONSECUTIVE_DROP_RESUMES) {
+                chatConsole.appendSystem("Session dropped " + consecutiveDropResumes + " times in a row without a successful generation; pausing. Press Play to retry.");
+                paused = true;
+                statusMarker.setState(StatusMarker.State.PAUSED);
+                synchronized (pauseMonitor) { pauseMonitor.notifyAll(); }
+                return;
+            }
             chatConsole.appendSystem("Session dropped; resuming in place (" + remaining + " generations remain).");
             executorContextRequired = false;
             promptQueue.addDirect(droppedSessionResumePrompt());
@@ -525,6 +548,11 @@ public final class AutomationLoop implements Runnable {
         } catch (Exception e) {
             return true;
         }
+    }
+
+    /** S15 R-S14-2: a delivered response proves the session is alive; clear the consecutive-drop streak. */
+    void noteSuccessfulGeneration() {
+        consecutiveDropResumes = 0;
     }
 
     String droppedSessionResumePrompt() {
@@ -950,6 +978,7 @@ public final class AutomationLoop implements Runnable {
                 AgentResponse response = qwenSession.getValidResponse(prompt, incomingFiles);
                 applyMigrationWarningDelivery(true);
                 lastUnservedPrompt = null;
+                noteSuccessfulGeneration();
 
                 String responseRole = response.role();
 

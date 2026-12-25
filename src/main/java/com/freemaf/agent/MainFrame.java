@@ -1054,6 +1054,10 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
 
 }
 
+static boolean startWaitsForUser(boolean resumeAfterStop, boolean userMessageQueued) {
+    return !resumeAfterStop && !userMessageQueued;
+}
+
     enum PlayRoute { PENDING_START, TERMINAL_RECOVERY, COOLDOWN_ADD_ACCOUNT, RESUME, STOP, START }
 
     record PlayDispatchState(boolean pendingStartInFlight, boolean awaitingNewProfile,
@@ -1403,10 +1407,6 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
 
         startSequenceRunning = true;
 
-        boolean userAlreadyQueued = userMessageQueuedForStart;
-
-        userMessageQueuedForStart = false;
-
         try {
 
             if (Thread.currentThread().isInterrupted() || EmergencyStop.isStopped()) {
@@ -1414,6 +1414,8 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
                 AppLogger.info("startSequence: aborted at entry");
 
                 setStatus(StatusMarker.State.STOPPED);
+
+                userMessageQueuedForStart = false;
 
                 return;
 
@@ -1579,6 +1581,8 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
 
         pendingCdpStart = null;
 
+        userMessageQueuedForStart = false;
+
         updateStartButton();
 
     }
@@ -1597,6 +1601,7 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
 
         }
 
+        boolean userMessageQueued = userMessageQueuedForStart;
         userMessageQueuedForStart = false;
 
         try {
@@ -1628,10 +1633,12 @@ static SubmitRoute computeSubmitRoute(StatusMarker.State state, boolean loopActi
 
                 setStatus(StatusMarker.State.WORKING);
 
-            } else {
+            } else if (startWaitsForUser(false, userMessageQueued)) {
 
                 appendSystem("Waiting for a user message in the input field below.");
                 setStatus(StatusMarker.State.PAUSED);
+            } else {
+                setStatus(StatusMarker.State.WORKING);
             }
 
             final AutomationLoop runLoop = loop;
