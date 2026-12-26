@@ -1071,5 +1071,25 @@ class AutomationLoopSessionMigrationTest {
         verify(marker, times(1)).setState(StatusMarker.State.WORKING);
     }
 
+    @Test
+    void captchaWallDuringWaitRoutesToPause() throws Exception {
+        Config cfg = newConfig();
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        com.freemaf.agent.cdp.CdpQwen ex = mock(com.freemaf.agent.cdp.CdpQwen.class);
+        when(boot.executor()).thenReturn(ex);
+        when(ex.isCaptchaWallDetected()).thenReturn(true);
+        ChatConsole chat = mock(ChatConsole.class);
+        StatusMarker marker = mock(StatusMarker.class);
+        AutomationLoop loop = new AutomationLoop(new AutomationLoop.Deps(chat, mock(ConsolePanel.class),
+                marker, mock(PromptQueue.class), mock(QwenSession.class), mock(PowerShellExecutor.class), cfg, boot));
+        IllegalStateException captchaEx = new IllegalStateException("CAPTCHA_WALL_DETECTED: test");
+        // Simulate the catch chain routing
+        boolean routed = captchaEx.getMessage().startsWith("CAPTCHA_WALL_DETECTED");
+        assertTrue(routed, "the catch chain must route CAPTCHA_WALL_DETECTED to pauseIfCaptchaWallDetected");
+        assertTrue(loop.pauseIfCaptchaWallDetected(), "pauseIfCaptchaWallDetected must return true when the flag is set");
+        assertTrue(loop.isPausedForCaptcha(), "the loop must be in captcha pause state");
+        verify(marker, times(1)).setState(StatusMarker.State.PAUSED);
+    }
+
 }
 

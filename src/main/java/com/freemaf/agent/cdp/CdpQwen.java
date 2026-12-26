@@ -1221,6 +1221,13 @@ int afterInsertLen = afterInsertText.length();
                 throw new IllegalStateException("waitForResponse aborted by user stop or thread interrupt");
             }
 
+            // DECISION S16-5FIX [j26:S16-STEP5-FIX-20261226_071139] - short-circuit the in-flight wait when a captcha wall is
+            //   detected by the NET-DIAG handler. The flag is set asynchronously during the wait; without
+            //   this check the loop would spin until the 600 s base deadline plus one extension.
+            if (captchaWallDetected) {
+                throw new IllegalStateException("CAPTCHA_WALL_DETECTED: captcha wall appeared during generation; pausing for manual resolution");
+            }
+
             // Quota banner short-circuit: never click Upgrade, never wait the full timeout.
             String bannerCount = evaluate("String(document.querySelectorAll(\"" + escapeJs(QwenSelectors.QUOTA_BANNER) + "\").length)");
             int bannerN = 0;

@@ -1734,6 +1734,14 @@ public final class AutomationLoop implements Runnable {
                     handleMigrationZoneRejected(mz);
                     continue;
             } catch (IllegalStateException e) {
+                // DECISION S16-5FIX [j26:S16-STEP5-FIX-20261226_071139] - route the in-flight captcha wall detection to the
+                //   captcha pause seam. The IllegalStateException is thrown by CdpQwen.waitForResponse when
+                //   the NET-DIAG handler sets captchaWallDetected during an in-flight generation; the
+                //   pre-send gate alone cannot catch this case because the wall arrives after send.
+                if (e.getMessage() != null && e.getMessage().startsWith("CAPTCHA_WALL_DETECTED")) {
+                    pauseIfCaptchaWallDetected();
+                    continue;
+                }
                 if (terminating) {
                     AppLogger.info("AutomationLoop: terminating, ignoring IllegalStateException: " + e.getMessage());
                     return;

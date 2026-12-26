@@ -26,6 +26,10 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 
@@ -371,6 +375,22 @@ class CdpQwenTest {
     @Test
     void isCaptchaWallRejectsNullUrl() {
         assertFalse(CdpQwen.isCaptchaWall(null));
+    }
+
+
+    @Test
+    void captchaWallDetectedShortCircuitsWait() throws Exception {
+        CdpSession session = mock(CdpSession.class);
+        CdpQwen qwen = new CdpQwen(session, null);
+        // Set the private captchaWallDetected flag via reflection
+        java.lang.reflect.Field flagField = CdpQwen.class.getDeclaredField("captchaWallDetected");
+        flagField.setAccessible(true);
+        flagField.setBoolean(qwen, true);
+        // The short-circuit should throw immediately without waiting
+        IllegalStateException ex = org.junit.jupiter.api.Assertions.assertThrows(
+                IllegalStateException.class,
+                () -> qwen.waitForResponse(600_000L));
+        assertTrue(ex.getMessage().startsWith("CAPTCHA_WALL_DETECTED"), "unexpected message: " + ex.getMessage());
     }
 
 }
