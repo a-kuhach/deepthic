@@ -79,7 +79,6 @@ public final class AutomationLoop implements Runnable {
     // DECISION D72 [j13:S6-6.3.2-R2-APPROVAL] - remember which role caused the rotation pause so the
     //   add-account recovery can install the fresh account into the starving role slot.
     private volatile boolean rotationPauseReviewer = false;
-    private volatile boolean pausedForCaptcha = false;
     private volatile String pendingPauseOutput = null;
     private volatile boolean terminating = false;
     private static final int MAX_CONSECUTIVE_DROP_RESUMES = 3;
@@ -176,20 +175,6 @@ public final class AutomationLoop implements Runnable {
 
         }
 
-        if (pausedForCaptcha) {
-            clearCaptchaPause();
-            Prompt unserved = lastUnservedPrompt;
-            lastUnservedPrompt = null;
-            if (unserved != null) {
-                promptQueue.add(unserved);
-            } else {
-                promptQueue.add("Captcha resolved by the user. Continue the interrupted work from the last step.");
-            }
-            statusMarker.setState(StatusMarker.State.WORKING);
-            synchronized (pauseMonitor) { pauseMonitor.notifyAll(); }
-            AppLogger.info("resumeFromPause: captcha pause cleared, requeued=" + (unserved != null));
-            return;
-        }
 
         paused = false;
         rotationPauseReviewer = false;
@@ -226,10 +211,6 @@ public final class AutomationLoop implements Runnable {
         return paused && rotationPauseReviewer;
     }
 
-    /** S16 V-A: true when the current pause was caused by a captcha wall. */
-    public boolean isPausedForCaptcha() {
-        return paused && pausedForCaptcha;
-    }
 
     public String cooldownTargetNickname() {
         if (!paused) return "";
@@ -748,33 +729,6 @@ public final class AutomationLoop implements Runnable {
         return true;
     }
 
-    // DECISION S16-VA [j26:S16-STEP2-VA-20261226_041811] - V-A (user approved): the captcha flag is read via the
-    //   public CdpQwen accessors on cdpBootstrap.executor()/reviewer() (role-aware, D75 pattern)
-    //   and cleared inside resumeFromPause; supersedes S16 plan 16.2(a)/(c) wording (no new
-    //   CdpBootstrap delegate, no MainFrame edit; frozen set and 7-file staged set preserved).
-    /** Returns true when a captcha wall was detected and the caller must skip this send. */
-    boolean pauseIfCaptchaWallDetected() {
-        boolean reviewerSend = activeReviewerRole != null || pendingReviewerRole != null;
-        com.freemaf.agent.cdp.CdpQwen sender = reviewerSend ? cdpBootstrap.reviewer() : cdpBootstrap.executor();
-        if (sender == null || !sender.isCaptchaWallDetected()) return false;
-        pausedForCaptcha = true;
-        paused = true;
-        statusMarker.setState(StatusMarker.State.PAUSED);
-        chatConsole.appendSystem("CAPTCHA WALL DETECTED: The site requires manual captcha resolution. Please solve the captcha in the visible Chrome window, then press Play to resume.");
-        synchronized (pauseMonitor) { pauseMonitor.notifyAll(); }
-        AppLogger.warn("AutomationLoop: captcha wall detected before send; pausing for manual resolution");
-        return true;
-    }
-
-    /** Clears the captcha pause and the detection flags so the next send can proceed (S16 V-A). */
-    public void clearCaptchaPause() {
-        pausedForCaptcha = false;
-        paused = false;
-        com.freemaf.agent.cdp.CdpQwen ex = cdpBootstrap.executor();
-        if (ex != null) ex.clearCaptchaWallFlag();
-        com.freemaf.agent.cdp.CdpQwen rv = cdpBootstrap.reviewer();
-        if (rv != null) rv.clearCaptchaWallFlag();
-    }
 
     boolean isWarningPrependPending() { return warningPrependPending; }
 
@@ -932,8 +886,15 @@ public final class AutomationLoop implements Runnable {
                 continue;
             }
 
-            if (pauseIfCaptchaWallDetected()) {
-                continue;
+            // DECISION S17 [j26:S16-STEP5-DESIGN-REJECT-20261226_155442] - wire the notice sink to the chat console
+            // so CdpQwen can emit captcha notices while staying in WORKING state. Supersedes S16 plan 16.2 pause-resume.
+            com.freemaf.agent.cdp.CdpQwen executorInstance = cdpBootstrap.executor();
+            if (executorInstance != null) {
+                executorInstance.setSystemNoticeSink(chatConsole::appendSystem);
+            }
+            com.freemaf.agent.cdp.CdpQwen reviewerInstance = cdpBootstrap.reviewer();
+            if (reviewerInstance != null) {
+                reviewerInstance.setSystemNoticeSink(chatConsole::appendSystem);
             }
 
             try {
@@ -1734,14 +1695,6 @@ public final class AutomationLoop implements Runnable {
                     handleMigrationZoneRejected(mz);
                     continue;
             } catch (IllegalStateException e) {
-                // DECISION S16-5FIX [j26:S16-STEP5-FIX-20261226_071139] - route the in-flight captcha wall detection to the
-                //   captcha pause seam. The IllegalStateException is thrown by CdpQwen.waitForResponse when
-                //   the NET-DIAG handler sets captchaWallDetected during an in-flight generation; the
-                //   pre-send gate alone cannot catch this case because the wall arrives after send.
-                if (e.getMessage() != null && e.getMessage().startsWith("CAPTCHA_WALL_DETECTED")) {
-                    pauseIfCaptchaWallDetected();
-                    continue;
-                }
                 if (terminating) {
                     AppLogger.info("AutomationLoop: terminating, ignoring IllegalStateException: " + e.getMessage());
                     return;

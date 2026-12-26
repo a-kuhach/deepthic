@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -378,19 +379,69 @@ class CdpQwenTest {
     }
 
 
+
     @Test
-    void captchaWallDetectedShortCircuitsWait() throws Exception {
-        CdpSession session = mock(CdpSession.class);
-        CdpQwen qwen = new CdpQwen(session, null);
-        // Set the private captchaWallDetected flag via reflection
-        java.lang.reflect.Field flagField = CdpQwen.class.getDeclaredField("captchaWallDetected");
-        flagField.setAccessible(true);
-        flagField.setBoolean(qwen, true);
-        // The short-circuit should throw immediately without waiting
-        IllegalStateException ex = org.junit.jupiter.api.Assertions.assertThrows(
-                IllegalStateException.class,
-                () -> qwen.waitForResponse(600_000L));
-        assertTrue(ex.getMessage().startsWith("CAPTCHA_WALL_DETECTED"), "unexpected message: " + ex.getMessage());
+    void captchaWaitEmitsNoticeOnceAndExtendsDeadline() throws Exception {
+        CdpQwen qwen = new CdpQwen(mock(CdpSession.class), null);
+        setCaptchaFlag(qwen, true);
+        java.util.List<String> notices = new java.util.ArrayList<>();
+        qwen.setSystemNoticeSink(notices::add);
+        boolean[] shown = {false};
+        long d1 = qwen.captchaWaitDeadline(5_000L, shown);
+        long d2 = qwen.captchaWaitDeadline(5_000L, shown);
+        assertEquals(Long.MAX_VALUE, d1);
+        assertEquals(Long.MAX_VALUE, d2);
+        assertEquals(1, notices.size(), "notice must be emitted exactly once");
+        assertTrue(notices.get(0).startsWith("CAPTCHA WALL DETECTED"));
+    }
+
+    @Test
+    void captchaWaitRemovesShortTimeout() throws Exception {
+        CdpQwen qwen = new CdpQwen(mock(CdpSession.class), null);
+        setCaptchaFlag(qwen, true);
+        boolean[] shown = {false};
+        assertEquals(Long.MAX_VALUE, qwen.captchaWaitDeadline(1L, shown), "a 1 ms timeout must be removed while the captcha wall is up");
+    }
+
+    @Test
+    void captchaWaitNoCaptchaKeepsDeadline() throws Exception {
+        CdpQwen qwen = new CdpQwen(mock(CdpSession.class), null);
+        java.util.List<String> notices = new java.util.ArrayList<>();
+        qwen.setSystemNoticeSink(notices::add);
+        boolean[] shown = {false};
+        assertEquals(12_345L, qwen.captchaWaitDeadline(12_345L, shown));
+        assertTrue(notices.isEmpty());
+        assertFalse(shown[0]);
+    }
+
+    @Test
+    void captchaWaitNullSinkDoesNotThrow() throws Exception {
+        CdpQwen qwen = new CdpQwen(mock(CdpSession.class), null);
+        setCaptchaFlag(qwen, true);
+        boolean[] shown = {false};
+        long d = assertDoesNotThrow(() -> qwen.captchaWaitDeadline(1L, shown));
+        assertEquals(Long.MAX_VALUE, d);
+    }
+
+    @Test
+    void captchaWaitNoticeIsAsciiEnglish() throws Exception {
+        CdpQwen qwen = new CdpQwen(mock(CdpSession.class), null);
+        setCaptchaFlag(qwen, true);
+        java.util.List<String> notices = new java.util.ArrayList<>();
+        qwen.setSystemNoticeSink(notices::add);
+        qwen.captchaWaitDeadline(1L, new boolean[]{false});
+        String n = notices.get(0);
+        assertTrue(n.startsWith("CAPTCHA WALL DETECTED"));
+        for (int i = 0; i < n.length(); i++) {
+            assertTrue(n.charAt(i) < 128, "notice must be pure ASCII");
+        }
+        assertTrue(n.contains("no Play"), "notice must state no Play press is needed");
+    }
+
+    private static void setCaptchaFlag(CdpQwen qwen, boolean value) throws Exception {
+        java.lang.reflect.Field f = CdpQwen.class.getDeclaredField("captchaWallDetected");
+        f.setAccessible(true);
+        f.setBoolean(qwen, value);
     }
 
 }

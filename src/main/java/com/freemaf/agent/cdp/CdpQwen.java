@@ -119,6 +119,7 @@ public final class CdpQwen {
     //   started after an edit-resend; DOM settling alone is not proof.
     private volatile int netDiagGenerationRequests = 0;
     private volatile boolean captchaWallDetected = false;
+    private volatile java.util.function.Consumer<String> systemNoticeSink;
     private Consumer<JsonNode> netReqHandler;
     private Consumer<JsonNode> netRespHandler;
     private Consumer<JsonNode> netFailHandler;
@@ -149,6 +150,24 @@ public final class CdpQwen {
 
 
 
+    // DECISION S17 [j26:S16-STEP5-DESIGN-REJECT-20261226_155442] - unified stealth preamble shared by the
+    //   adopt constructor and open(); supersedes S16 plan 16.3 drifted per-path preambles. These evasions
+    //   reduce but do NOT eliminate captcha walls: CDP Runtime.enable is a known detection leak and cannot
+    //   be disabled without breaking Runtime.evaluate. Manual resolution is still required and is handled
+    //   by the wait-in-place behavior (S17 17.1), not by a pause.
+    private static final String STEALTH_SOURCE =
+            "(function(){"
+            + "try{Object.defineProperty(navigator,'webdriver',{get:function(){return undefined;},configurable:true});}catch(e){}"
+            + "try{Object.defineProperty(navigator,'languages',{get:function(){return ['ru-RU','ru','en-US','en'];},configurable:true});}catch(e){}"
+            + "try{if(!window.chrome){window.chrome={};}if(!window.chrome.runtime){window.chrome.runtime={};}}catch(e){}"
+            + "try{Object.defineProperty(window,'outerWidth',{get:function(){return window.innerWidth;},configurable:true});Object.defineProperty(window,'outerHeight',{get:function(){return window.innerHeight;},configurable:true});}catch(e){}"
+            + "try{var origQuery=navigator.permissions&&navigator.permissions.query;if(origQuery){navigator.permissions.query=function(p){if(p&&p.name==='notifications'){return Promise.resolve({state:'denied',onchange:null});}return origQuery.call(navigator.permissions,p);};}}catch(e){}"
+            + "try{Object.defineProperty(navigator,'plugins',{get:function(){var a=[{name:'Chrome PDF Plugin',filename:'internal-pdf-viewer',description:'Portable Document Format'},{name:'Chrome PDF Viewer',filename:'mhjfbmdgcfjbbpaeojofohoefgiehjai',description:''},{name:'Native Client',filename:'internal-nacl-plugin',description:''}];a.item=function(i){return this[i];};a.namedItem=function(n){for(var i=0;i<this.length;i++){if(this[i].name===n)return this[i];}return null;};a.refresh=function(){};return a;},configurable:true});}catch(e){}"
+            + "try{Object.defineProperty(navigator,'mimeTypes',{get:function(){var a=[{type:'application/pdf',suffixes:'pdf',description:'Portable Document Format'},{type:'text/pdf',suffixes:'pdf',description:'Portable Document Format'}];a.item=function(i){return this[i];};a.namedItem=function(n){for(var i=0;i<this.length;i++){if(this[i].type===n)return this[i];}return null;};return a;},configurable:true});}catch(e){}"
+            + "try{Object.defineProperty(navigator,'hardwareConcurrency',{get:function(){return 8;},configurable:true});}catch(e){}"
+            + "try{Object.defineProperty(navigator,'deviceMemory',{get:function(){return 8;},configurable:true});}catch(e){}"
+            + "})()";
+
     public CdpQwen(CdpSession session, LoginFallbackHandler loginHandler, CdpTabInfo existingTab) throws java.io.IOException {
         this(session, loginHandler);
         if (existingTab == null) throw new IllegalArgumentException("existingTab is null");
@@ -168,21 +187,7 @@ public final class CdpQwen {
 
         try {
 
-            String stealthSource =
-
-                    "(function(){"
-
-                    + "try{Object.defineProperty(navigator,'webdriver',{get:function(){return undefined;},configurable:true});}catch(e){}"
-
-                    + "try{Object.defineProperty(navigator,'plugins',{get:function(){return [1,2,3];},configurable:true});}catch(e){}"
-
-                    + "try{Object.defineProperty(navigator,'languages',{get:function(){return ['ru-RU','ru','en-US','en'];},configurable:true});}catch(e){}"
-
-                    + "try{if(!window.chrome){window.chrome={};}if(!window.chrome.runtime){window.chrome.runtime={};}}catch(e){}"
-
-                    + "try{Object.defineProperty(window,'outerWidth',{get:function(){return window.innerWidth;},configurable:true});Object.defineProperty(window,'outerHeight',{get:function(){return window.innerHeight;},configurable:true});}catch(e){}"
-
-                    + "})()";
+            String stealthSource = STEALTH_SOURCE;
 
             Map<String, Object> stealthParams = new HashMap<>();
 
@@ -233,23 +238,7 @@ public final class CdpQwen {
 
         try {
 
-            String stealthSource =
-
-                    "(function(){"
-
-                    + "try{Object.defineProperty(navigator,'webdriver',{get:function(){return undefined;},configurable:true});}catch(e){}"
-
-                    + "try{Object.defineProperty(navigator,'plugins',{get:function(){return [1,2,3];},configurable:true});}catch(e){}"
-
-                    + "try{Object.defineProperty(navigator,'languages',{get:function(){return ['ru-RU','ru','en-US','en'];},configurable:true});}catch(e){}"
-
-                    + "try{if(!window.chrome){window.chrome={};}if(!window.chrome.runtime){window.chrome.runtime={};}}catch(e){}"
-
-                    + "try{Object.defineProperty(window,'outerWidth',{get:function(){return window.innerWidth;},configurable:true});Object.defineProperty(window,'outerHeight',{get:function(){return window.innerHeight;},configurable:true});}catch(e){}"
-
-                    + "try{var origQuery=navigator.permissions&&navigator.permissions.query;if(origQuery){navigator.permissions.query=function(p){if(p&&p.name==='notifications'){return Promise.resolve({state:'denied',onchange:null});}return origQuery.call(navigator.permissions,p);};}}catch(e){}"
-
-                    + "})()";
+            String stealthSource = STEALTH_SOURCE;
 
             Map<String, Object> stealthParams = new HashMap<>();
 
@@ -609,6 +598,7 @@ try { waitForInput(10_000L); } catch (TimeoutException ignored) { }
         if (text == null || text.isBlank()) {
             throw new IllegalArgumentException("CdpQwen.sendMessage: prompt is null or blank");
         }
+        captchaWallDetected = false; // S17: each generation starts clean (j26.11 wait-in-place)
         lastPreSendCount = countAssistantMessages();
         final boolean __netDiag = "true".equalsIgnoreCase(System.getProperty("freemaf.netDiag", "true"));
         if (__netDiag) {
@@ -1205,6 +1195,8 @@ int afterInsertLen = afterInsertText.length();
 
         long stallSinceMs = 0L;
         int stallRegenTries = 0;
+        boolean captchaWait = false;
+        boolean[] captchaNoticeShown = {false};
 
         while (System.currentTimeMillis() < deadline) {
             String tabAlive = evaluate("String(1)");
@@ -1221,11 +1213,12 @@ int afterInsertLen = afterInsertText.length();
                 throw new IllegalStateException("waitForResponse aborted by user stop or thread interrupt");
             }
 
-            // DECISION S16-5FIX [j26:S16-STEP5-FIX-20261226_071139] - short-circuit the in-flight wait when a captcha wall is
-            //   detected by the NET-DIAG handler. The flag is set asynchronously during the wait; without
-            //   this check the loop would spin until the 600 s base deadline plus one extension.
+            // DECISION S17 [j26:S16-STEP5-DESIGN-REJECT-20261226_155442] - wait-in-place: a captcha wall
+            //   removes the timeout for THIS generation only and emits ONE notice; the user solves it at
+            //   their own pace and the generation completes naturally. Supersedes S16 plan 16.2/16.5 pause-resume.
+            deadline = captchaWaitDeadline(deadline, captchaNoticeShown);
             if (captchaWallDetected) {
-                throw new IllegalStateException("CAPTCHA_WALL_DETECTED: captcha wall appeared during generation; pausing for manual resolution");
+                captchaWait = true;
             }
 
             // Quota banner short-circuit: never click Upgrade, never wait the full timeout.
@@ -1296,7 +1289,7 @@ int afterInsertLen = afterInsertText.length();
                 stallSinceMs = 0L;
             } else if (stallSinceMs == 0L) {
                 stallSinceMs = System.currentTimeMillis();
-            } else if (System.currentTimeMillis() - stallSinceMs >= stallRegenIntervalMs) {
+            } else if (!captchaWait && System.currentTimeMillis() - stallSinceMs >= stallRegenIntervalMs) {
                 if (stallRegenTries < SERVICE_STALL_REGEN_TRIES) {
                     stallRegenTries++;
                     boolean clicked = clickRegenerate();
@@ -2596,4 +2589,31 @@ int afterInsertLen = afterInsertText.length();
     public void clearCaptchaWallFlag() {
         captchaWallDetected = false;
     }
+    private static final String CAPTCHA_WAIT_NOTICE =
+            "CAPTCHA WALL DETECTED: please solve the captcha in the visible Chrome window. "
+            + "The agent keeps WORKING and will continue automatically once this generation completes; "
+            + "no Play press is needed.";
+
+    // DECISION S17 [j26:S16-STEP5-DESIGN-REJECT-20261226_155442] - wait-in-place captcha handling:
+    //   removes the timeout for THIS generation only (deadline -> Long.MAX_VALUE) and emits ONE notice.
+    //   Supersedes S16 plan 16.2/16.5 (pause-resume). Package-private for unit testing.
+    long captchaWaitDeadline(long currentDeadline, boolean[] noticeShown) {
+        if (!captchaWallDetected) {
+            return currentDeadline;
+        }
+        if (!noticeShown[0]) {
+            noticeShown[0] = true;
+            java.util.function.Consumer<String> sink = systemNoticeSink;
+            if (sink != null) {
+                sink.accept(CAPTCHA_WAIT_NOTICE);
+            }
+            AppLogger.warn("CdpQwen.waitForResponse: captcha wall detected; removing the generation timeout and waiting for manual resolution");
+        }
+        return Long.MAX_VALUE;
+    }
+
+    public void setSystemNoticeSink(java.util.function.Consumer<String> sink) {
+        this.systemNoticeSink = sink;
+    }
+
 }
