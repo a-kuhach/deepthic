@@ -6,7 +6,6 @@ package com.freemaf.agent.cdp;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Disabled;
 
-import org.junit.jupiter.api.BeforeAll;
 
 import org.junit.jupiter.api.Test;
 
@@ -25,12 +24,14 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 
 
-@Disabled("Requires live Qwen session with fresh chat; excluded from automated suite")
+// DECISION S16-V1 [j26:S16-STEP1-V1-20261226_040609] - class-level Disabled moved to the five live tests;
+//   the pure isCaptchaWall URL-pattern tests run in the automated suite (user approved V1).
 class CdpQwenTest {
 
 
@@ -50,12 +51,14 @@ class CdpQwenTest {
     private static Throwable startupError;
 
     private static Path attachFilePath;
+    private static boolean liveSessionAttempted = false;
 
 
 
-    @BeforeAll
 
-    static void setUp() {
+    private static synchronized void ensureLiveSession() {
+        if (liveSessionAttempted) return;
+        liveSessionAttempted = true;
 
         try {
 
@@ -141,15 +144,17 @@ class CdpQwenTest {
 
         }
 
-        ChromeProcessLauncher.stop(chrome);
+        if (chrome != null) ChromeProcessLauncher.stop(chrome);
 
     }
 
 
 
     @Test
+    @Disabled("Requires live Qwen session with fresh chat; excluded from automated suite")
 
     void checkLoggedInReturnsTrueWithSavedProfile() {
+        ensureLiveSession();
 
         assumeTrue(startupError == null, "startup failed: " + startupError);
 
@@ -164,8 +169,10 @@ class CdpQwenTest {
 
 
     @Test
+    @Disabled("Requires live Qwen session with fresh chat; excluded from automated suite")
 
     void navigateIsPublicAndDoesNotThrow() {
+        ensureLiveSession();
 
         assumeTrue(startupError == null, "startup failed: " + startupError);
 
@@ -180,8 +187,10 @@ class CdpQwenTest {
 
 
     @Test
+    @Disabled("Requires live Qwen session with fresh chat; excluded from automated suite")
 
     void sendMessageAndReadResponseReturnsPing() {
+        ensureLiveSession();
 
         assumeTrue(startupError == null, "startup failed: " + startupError);
 
@@ -212,8 +221,10 @@ class CdpQwenTest {
 
 
     @Test
+    @Disabled("Requires live Qwen session with fresh chat; excluded from automated suite")
 
     void closeActiveTabRemovesTabFromList() {
+        ensureLiveSession();
 
         assumeTrue(startupError == null, "startup failed: " + startupError);
 
@@ -260,8 +271,10 @@ class CdpQwenTest {
 
 
     @Test
+    @Disabled("Requires live Qwen session with fresh chat; excluded from automated suite")
 
     void attachFileUploadsAndAppearsInDom() {
+        ensureLiveSession();
 
         assumeTrue(startupError == null, "startup failed: " + startupError);
 
@@ -323,6 +336,41 @@ class CdpQwenTest {
 
         }
 
+    }
+
+    @Test
+    void isCaptchaWallDetectsGetUrl() {
+        String url = "https://chat.qwen.ai/api/v2/chat/completions/_____tmd_____/puzzleCaptchaGet?token=abc";
+        assertTrue(CdpQwen.isCaptchaWall(url));
+    }
+
+    @Test
+    void isCaptchaWallDetectsValidateUrl() {
+        String url = "https://chat.qwen.ai/api/v2/chat/completions/_____tmd_____/puzzleCaptchaValidate?token=abc";
+        assertTrue(CdpQwen.isCaptchaWall(url));
+    }
+
+    @Test
+    void isCaptchaWallDetectsPunishUrl() {
+        String url = "https://chat.qwen.ai/api/v2/chat/completions/_____tmd_____/punish?action=captchacappuzzle";
+        assertTrue(CdpQwen.isCaptchaWall(url));
+    }
+
+    @Test
+    void isCaptchaWallDetectsReportVerifyFail() {
+        String url = "https://chat.qwen.ai/api/v2/chat/completions/_____tmd_____/report?type=verifyFail&msg=300";
+        assertTrue(CdpQwen.isCaptchaWall(url));
+    }
+
+    @Test
+    void isCaptchaWallRejectsNormalUrl() {
+        String url = "https://chat.qwen.ai/api/v2/chat/completions";
+        assertFalse(CdpQwen.isCaptchaWall(url));
+    }
+
+    @Test
+    void isCaptchaWallRejectsNullUrl() {
+        assertFalse(CdpQwen.isCaptchaWall(null));
     }
 
 }

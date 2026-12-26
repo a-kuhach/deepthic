@@ -1023,5 +1023,53 @@ class AutomationLoopSessionMigrationTest {
         assertFalse(loop.isReviewerRotationPause(), "the reset must end the rotation pause");
         assertTrue(role.get(loop) != null, "the reviewer step must survive the recovery");
     }
+    @Test
+    void captchaGatePausesOnlyWhenWallDetected() throws Exception {
+        Config cfg = newConfig();
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        com.freemaf.agent.cdp.CdpQwen ex = mock(com.freemaf.agent.cdp.CdpQwen.class);
+        when(boot.executor()).thenReturn(ex);
+        ChatConsole chat = mock(ChatConsole.class);
+        StatusMarker marker = mock(StatusMarker.class);
+        QwenSession session = mock(QwenSession.class);
+        AutomationLoop loop = new AutomationLoop(new AutomationLoop.Deps(chat, mock(ConsolePanel.class),
+                marker, mock(PromptQueue.class), session, mock(PowerShellExecutor.class), cfg, boot));
+        when(ex.isCaptchaWallDetected()).thenReturn(false);
+        assertFalse(loop.pauseIfCaptchaWallDetected());
+        assertFalse(loop.isPaused());
+        assertFalse(loop.isPausedForCaptcha());
+        when(ex.isCaptchaWallDetected()).thenReturn(true);
+        assertTrue(loop.pauseIfCaptchaWallDetected());
+        assertTrue(loop.isPaused());
+        assertTrue(loop.isPausedForCaptcha());
+        verify(marker, times(1)).setState(StatusMarker.State.PAUSED);
+        verify(chat, times(1)).appendSystem(org.mockito.ArgumentMatchers.contains("CAPTCHA WALL DETECTED"));
+        verify(session, org.mockito.Mockito.never()).getValidResponse(anyString(), any());
+    }
+
+    @Test
+    void captchaResumeClearsFlagAndLeavesWorkItem() throws Exception {
+        Config cfg = newConfig();
+        com.freemaf.agent.cdp.CdpBootstrap boot = mock(com.freemaf.agent.cdp.CdpBootstrap.class);
+        com.freemaf.agent.cdp.CdpQwen ex = mock(com.freemaf.agent.cdp.CdpQwen.class);
+        when(boot.executor()).thenReturn(ex);
+        when(ex.isCaptchaWallDetected()).thenReturn(true);
+        PromptQueue queue = mock(PromptQueue.class);
+        StatusMarker marker = mock(StatusMarker.class);
+        AutomationLoop loop = new AutomationLoop(new AutomationLoop.Deps(mock(ChatConsole.class), mock(ConsolePanel.class),
+                marker, queue, mock(QwenSession.class), mock(PowerShellExecutor.class), cfg, boot));
+        assertTrue(loop.pauseIfCaptchaWallDetected());
+        Field f = AutomationLoop.class.getDeclaredField("lastUnservedPrompt");
+        f.setAccessible(true);
+        Prompt unserved = Prompt.of("captcha pending work");
+        f.set(loop, unserved);
+        loop.resumeFromPause();
+        assertFalse(loop.isPaused());
+        assertFalse(loop.isPausedForCaptcha());
+        verify(ex, times(1)).clearCaptchaWallFlag();
+        verify(queue, times(1)).add(unserved);
+        verify(marker, times(1)).setState(StatusMarker.State.WORKING);
+    }
+
 }
 

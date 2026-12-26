@@ -79,6 +79,7 @@ public final class AutomationLoop implements Runnable {
     // DECISION D72 [j13:S6-6.3.2-R2-APPROVAL] - remember which role caused the rotation pause so the
     //   add-account recovery can install the fresh account into the starving role slot.
     private volatile boolean rotationPauseReviewer = false;
+    private volatile boolean pausedForCaptcha = false;
     private volatile String pendingPauseOutput = null;
     private volatile boolean terminating = false;
     private static final int MAX_CONSECUTIVE_DROP_RESUMES = 3;
@@ -175,6 +176,21 @@ public final class AutomationLoop implements Runnable {
 
         }
 
+        if (pausedForCaptcha) {
+            clearCaptchaPause();
+            Prompt unserved = lastUnservedPrompt;
+            lastUnservedPrompt = null;
+            if (unserved != null) {
+                promptQueue.add(unserved);
+            } else {
+                promptQueue.add("Captcha resolved by the user. Continue the interrupted work from the last step.");
+            }
+            statusMarker.setState(StatusMarker.State.WORKING);
+            synchronized (pauseMonitor) { pauseMonitor.notifyAll(); }
+            AppLogger.info("resumeFromPause: captcha pause cleared, requeued=" + (unserved != null));
+            return;
+        }
+
         paused = false;
         rotationPauseReviewer = false;
         cooldownTargetNickname = "";
@@ -208,6 +224,11 @@ public final class AutomationLoop implements Runnable {
     /** D72: true when the current rotation pause was caused by the REVIEWER instance budget. */
     public boolean isReviewerRotationPause() {
         return paused && rotationPauseReviewer;
+    }
+
+    /** S16 V-A: true when the current pause was caused by a captcha wall. */
+    public boolean isPausedForCaptcha() {
+        return paused && pausedForCaptcha;
     }
 
     public String cooldownTargetNickname() {
@@ -727,6 +748,34 @@ public final class AutomationLoop implements Runnable {
         return true;
     }
 
+    // DECISION S16-VA [j26:S16-STEP2-VA-20261226_041811] - V-A (user approved): the captcha flag is read via the
+    //   public CdpQwen accessors on cdpBootstrap.executor()/reviewer() (role-aware, D75 pattern)
+    //   and cleared inside resumeFromPause; supersedes S16 plan 16.2(a)/(c) wording (no new
+    //   CdpBootstrap delegate, no MainFrame edit; frozen set and 7-file staged set preserved).
+    /** Returns true when a captcha wall was detected and the caller must skip this send. */
+    boolean pauseIfCaptchaWallDetected() {
+        boolean reviewerSend = activeReviewerRole != null || pendingReviewerRole != null;
+        com.freemaf.agent.cdp.CdpQwen sender = reviewerSend ? cdpBootstrap.reviewer() : cdpBootstrap.executor();
+        if (sender == null || !sender.isCaptchaWallDetected()) return false;
+        pausedForCaptcha = true;
+        paused = true;
+        statusMarker.setState(StatusMarker.State.PAUSED);
+        chatConsole.appendSystem("CAPTCHA WALL DETECTED: The site requires manual captcha resolution. Please solve the captcha in the visible Chrome window, then press Play to resume.");
+        synchronized (pauseMonitor) { pauseMonitor.notifyAll(); }
+        AppLogger.warn("AutomationLoop: captcha wall detected before send; pausing for manual resolution");
+        return true;
+    }
+
+    /** Clears the captcha pause and the detection flags so the next send can proceed (S16 V-A). */
+    public void clearCaptchaPause() {
+        pausedForCaptcha = false;
+        paused = false;
+        com.freemaf.agent.cdp.CdpQwen ex = cdpBootstrap.executor();
+        if (ex != null) ex.clearCaptchaWallFlag();
+        com.freemaf.agent.cdp.CdpQwen rv = cdpBootstrap.reviewer();
+        if (rv != null) rv.clearCaptchaWallFlag();
+    }
+
     boolean isWarningPrependPending() { return warningPrependPending; }
 
 
@@ -880,6 +929,10 @@ public final class AutomationLoop implements Runnable {
 
 
             if (forceCloseIfBudgetExhausted()) {
+                continue;
+            }
+
+            if (pauseIfCaptchaWallDetected()) {
                 continue;
             }
 

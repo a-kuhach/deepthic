@@ -118,6 +118,7 @@ public final class CdpQwen {
     //   This counts POST completions requests only (never /stop) and proves a NEW generation
     //   started after an edit-resend; DOM settling alone is not proof.
     private volatile int netDiagGenerationRequests = 0;
+    private volatile boolean captchaWallDetected = false;
     private Consumer<JsonNode> netReqHandler;
     private Consumer<JsonNode> netRespHandler;
     private Consumer<JsonNode> netFailHandler;
@@ -1978,6 +1979,10 @@ int afterInsertLen = afterInsertText.length();
                 }
 
                 AppLogger.info("NET-DIAG req: " + m + " " + url + " reqId=" + reqId);
+                if (isCaptchaWall(url)) {
+                    captchaWallDetected = true;
+                    AppLogger.warn("Captcha wall detected: " + url);
+                }
 
             } catch (Exception ignored) { }
 
@@ -2007,6 +2012,10 @@ int afterInsertLen = afterInsertText.length();
                 String mime = resp.path("mimeType").asText("");
 
                 AppLogger.info("NET-DIAG resp: status=" + status + " url=" + url + " reqId=" + reqId + " elapsed=" + elapsed + "ms mime=" + mime);
+                if (isCaptchaWall(url)) {
+                    captchaWallDetected = true;
+                    AppLogger.warn("Captcha wall detected: " + url);
+                }
 
                 if (url.contains("/chat/completion") || url.contains("/chat/regenerate") || mime.contains("event-stream") || mime.contains("websocket")) {
 
@@ -2548,5 +2557,36 @@ int afterInsertLen = afterInsertText.length();
         }
         throw new CdpAttachException("wait-upload",
                 "attachment not ready within " + timeoutMs + " ms (baseline=" + baseline + ")", null);
+    }
+
+    /**
+     * Detects Alibaba TMD captcha wall URLs. Returns true if the URL contains
+     * the TMD marker and one of the captcha endpoints (puzzleCaptchaGet,
+     * puzzleCaptchaValidate, punish with captchacappuzzle, or report with verifyFail).
+     */
+    static boolean isCaptchaWall(String url) {
+        if (url == null || !url.contains("_____tmd_____")) return false;
+        return url.contains("puzzleCaptchaGet")
+                || url.contains("puzzleCaptchaValidate")
+                || (url.contains("punish") && url.contains("captchacappuzzle"))
+                || (url.contains("report") && url.contains("verifyFail"));
+    }
+
+    // DECISION S16-VA [j26:S16-STEP2-VA-20261226_041811] - public (not package-private) so AutomationLoop can query/reset
+    //   via cdpBootstrap.executor()/reviewer(); supersedes S16 plan 16.1(c)/16.2(a)/(c) wording
+    //   (no CdpBootstrap delegate, no MainFrame edit); user approved V-A.
+    /**
+     * Returns true if a captcha wall was detected in recent network activity.
+     * Public for use by AutomationLoop across packages (S16 V-A).
+     */
+    public boolean isCaptchaWallDetected() {
+        return captchaWallDetected;
+    }
+
+    /**
+     * Clears the captcha wall detection flag. Public for use by AutomationLoop (S16 V-A).
+     */
+    public void clearCaptchaWallFlag() {
+        captchaWallDetected = false;
     }
 }

@@ -166,6 +166,9 @@ public final class ChromeProcessLauncher {
         args.add("--disable-features=CalculateNativeWinOcclusion");
         args.add("--hide-crash-restore-bubble");
         args.add("--disable-session-crashed-bubble");
+        // S16 16.3 limitation: this flag plus the CdpQwen navigator.webdriver stealth preamble
+        //   reduce automation fingerprinting but do NOT eliminate captcha walls; manual resolution
+        //   is still required (AutomationLoop pauses with a CAPTCHA WALL DETECTED notice on a wall).
         args.add("--disable-blink-features=AutomationControlled");
         if (headless) {
             // FIX82: use --headless=old which does not create a native Chrome_WidgetWin_1 window.
